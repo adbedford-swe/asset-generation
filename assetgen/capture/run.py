@@ -141,7 +141,7 @@ def main(argv=None) -> None:
     c.add_argument("--size", default="640x640")
     c.add_argument("--view_yaw", type=float, default=None,
                    help=f"where the camera stands, degrees round from the front (default {VideoSpec.view_yaw:g})")
-    c.add_argument("--seed", type=int, default=0)
+    c.add_argument("--seed", type=int, default=42)
     c.add_argument("--device", default="cuda")
     c.add_argument("--depth", action="store_true",
                    help="also fit to Depth Anything's relative depth of the frames (made the benchmark worse)")

@@ -1,0 +1,85 @@
+{
+  "fit": {
+    "frames": 107,
+    "points": 1632,
+    "loss": {
+      "tracks": 0.2511548101902008,
+      "smooth": 0.0004733700188808143,
+      "smooth_path": 2.9197954063420184e-05,
+      "economy": 0.002027274342253804,
+      "ground": 0.0009212849545292556,
+      "slide": 0.0006912622484378517
+    },
+    "kept_share": 0.8297370379108215,
+    "residual_px": {
+      "mean": 0.7513211965560913,
+      "max": 1.9980924129486084,
+      "p90_points": 1.5188637495040895
+    }
+  },
+  "frames": 107,
+  "loop": {
+    "start": 19,
+    "frames": 10,
+    "seconds": 0.4167,
+    "seam": 0.0491
+  },
+  "contacts": [
+    {
+      "joint": "bone_16",
+      "start": 0.0,
+      "end": 0.4167
+    },
+    {
+      "joint": "bone_17",
+      "start": 0.0,
+      "end": 0.4167
+    },
+    {
+      "joint": "bone_20",
+      "start": 0.0,
+      "end": 0.4167
+    },
+    {
+      "joint": "bone_21",
+      "start": 0.0,
+      "end": 0.4167
+    }
+  ],
+  "travel_speed": 0.02218041429296136,
+  "onsets": [
+    0.2283
+  ],
+  "entry": {
+    "prompt": "An object idles while holding a rifle in a combat ready stance.",
+    "loop": true,
+    "fps": 24.0,
+    "source": "video",
+    "video": "clips/apeman_ref2va/video.webm",
+    "loop_frames": 10,
+    "events": [
+      {
+        "time": 0.0,
+        "type": "contact",
+        "joint": "bone_16"
+      },
+      {
+        "time": 0.0,
+        "type": "contact",
+        "joint": "bone_17"
+      },
+      {
+        "time": 0.0,
+        "type": "contact",
+        "joint": "bone_20"
+      },
+      {
+        "time": 0.0,
+        "type": "contact",
+        "joint": "bone_21"
+      }
+    ],
+    "sound": "clips/apeman_ref2va/idles_while_holding_a.wav",
+    "glb": "clips/apeman_ref2va/idles_while_holding_a.glb"
+  }
+}

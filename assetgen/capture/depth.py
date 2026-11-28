@@ -1,6 +1,6 @@
 """Relative depth for every frame, sampled where the tracks are.
 
-Depth Anything V2 (Small, Apache-2.0) estimates each frame's relative inverse depth. Its scale and
+Depth Anything V2 (Large, Apache-2.0) estimates each frame's relative inverse depth. Its scale and
 offset drift from frame to frame, so the fit only asks that the posed mesh's inverse depth at the
 tracked points matches it up to a per-frame scale and offset: which parts are nearer than which.
 """
@@ -9,7 +9,7 @@ from __future__ import annotations
 import numpy as np
 import torch
 
-MODEL = "depth-anything/Depth-Anything-V2-Small-hf"
+MODEL = "depth-anything/Depth-Anything-V2-Large-hf"
 
 
 def estimate(frames: np.ndarray, device: str = "cuda", batch: int = 8, log=print) -> np.ndarray:

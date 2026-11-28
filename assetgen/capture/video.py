@@ -89,7 +89,8 @@ def _selection(spec: VideoSpec) -> dict:
     MiniMax-H3's video and audio VAEs sit in the same folder, and its audio VAE is optional to the
     recipe: the video VAE slot never takes a file named for audio, and the audio VAE slot is filled
     when there is one, since the clip's sound marks its timing. sd.cpp cannot tell the first/last-frame
-    weights from the reference weights, so for a first/last-frame recipe, reference weights are passed over."""
+    weights from the reference weights, so a first/last-frame recipe passes over reference weights,
+    and a reference recipe passes over first/last-frame weights."""
     from .. import sdcpp
 
     wanted = spec.model or DEFAULT_RECIPE
@@ -103,6 +104,8 @@ def _selection(spec: VideoSpec) -> dict:
     primaries = [f for f in pool if f["category"] == "diffusion_models" and (not file or f["id"].endswith(file))]
     if "fl2va" in recipe_id:
         primaries = [f for f in primaries if "ref2va" not in f["id"].lower()]
+    elif "ref2va" in recipe_id:
+        primaries = [f for f in primaries if "ref2va" in f["id"].lower()]
     found = [(sdcpp._name_score(recipe, p), p["id"], m) for p in primaries
              if (m := sdcpp._fill(recipe, p, pool)) is not None]
     if not found:
@@ -114,6 +117,7 @@ def _selection(spec: VideoSpec) -> dict:
         audio = sorted(f["id"] for f in files if _is_audio(f) and f["category"] in sdcpp.SLOT_CATEGORIES["audio_vae"])
         if audio:
             models["audio_vae"] = audio[0]
+    print(f"[capture] sd-server recipe {recipe_id} uses {', '.join(f'{k}={v}' for k, v in models.items())}")
     return {"recipe": recipe_id, "models": models}
 
 
@@ -123,9 +127,15 @@ def sdcpp_generate(prompt: str, init: Path, end: Path | None, frames: int, spec:
     from .. import sdcpp
     from ..imagegen import _check
 
-    body = {"prompt": prompt, "width": spec.width, "height": spec.height, "seed": seed,
-            "video_frames": frames, "fps": FPS, "init_image": _image_b64(init),
-            "end_image": _image_b64(end) if end else None, "output_format": "webm"}
+    wanted = (spec.model or DEFAULT_RECIPE).partition(":")[0]
+    if "ref2va" in wanted:
+        body = {"prompt": prompt, "width": spec.width, "height": spec.height, "seed": seed,
+                "video_frames": frames, "fps": FPS, "ref_images": [_image_b64(init)],
+                "output_format": "webm"}
+    else:
+        body = {"prompt": prompt, "width": spec.width, "height": spec.height, "seed": seed,
+                "video_frames": frames, "fps": FPS, "init_image": _image_b64(init),
+                "end_image": _image_b64(end) if end else None, "output_format": "webm"}
     sample = {}
     if spec.steps:
         sample["sample_steps"] = spec.steps
@@ -133,12 +143,16 @@ def sdcpp_generate(prompt: str, init: Path, end: Path | None, frames: int, spec:
         sample["guidance"] = {"txt_cfg": spec.cfg_scale}
     if sample:
         body["sample_params"] = sample
-    wanted = (spec.model or DEFAULT_RECIPE).partition(":")[0]
     status = sdcpp.status(spec) or {}
-    if not (status.get("state") == "ready" and status.get("recipe") == wanted and ":" not in (spec.model or "")):
-        body["model"] = _selection(spec)
+
+    selection = None
+    if not (status.get("state") == "ready" and status.get("recipe") == wanted):
+        selection = _selection(spec)
+        log(f"[capture] loading {selection['recipe']} on sd-server")
+        r = sdcpp._request(spec, "POST", "/sdcpp/v1/models/load", json=selection, timeout=600)
+        _check(r)
     log(f"[capture] sd-server: {frames} frames at {spec.width}x{spec.height}"
-        + (f" with {body['model']['recipe']}" if "model" in body else ""))
+        + (f" with {(selection or status)['recipe']}" if (selection or status).get("recipe") else ""))
     job = _check(sdcpp._request(spec, "POST", "/sdcpp/v1/vid_gen", json=body, timeout=120)).json()
     started, last = time.time(), None
     try:
@@ -159,7 +173,7 @@ def sdcpp_generate(prompt: str, init: Path, end: Path | None, frames: int, spec:
                 raise TimeoutError(f"sd-server video job took over {timeout:.0f}s")
             time.sleep(poll)
     finally:
-        if not spec.keep_loaded and "model" in body:
+        if not spec.keep_loaded and selection is not None:
             try:
                 sdcpp.unload(spec, log)
             except Exception as e:  # freeing VRAM is best effort; the video may still be fine

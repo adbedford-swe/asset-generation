@@ -40,8 +40,8 @@ SEGMENTER = "facebook/sam-vit-base"
 # A detection whose points form a thin sheet lying along the ground is a patch of it (a field, a path), not an
 # object: its plane is this close to the ground's (cosine of the angle) and this thin for its spread.
 SHEET_LEVEL, SHEET_THIN = 0.95, 0.15
-DEPTH = {"outdoor": "depth-anything/Depth-Anything-V2-Metric-Outdoor-Small-hf",
-         "indoor": "depth-anything/Depth-Anything-V2-Metric-Indoor-Small-hf"}
+DEPTH = {"outdoor": "depth-anything/Depth-Anything-V2-Metric-Outdoor-Large-hf",
+         "indoor": "depth-anything/Depth-Anything-V2-Metric-Indoor-Large-hf"}
 
 
 @dataclass(eq=False)

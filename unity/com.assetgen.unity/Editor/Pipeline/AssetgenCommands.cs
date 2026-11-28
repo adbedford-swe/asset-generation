@@ -379,7 +379,7 @@ namespace Assetgen.Editor
             var p = instance.transform.position;
             cmd.Result.Write(new
             {
-                gameObject = instance.name, instanceId = instance.GetInstanceID(), scene = instance.scene.path,
+                gameObject = instance.name, instanceId = instance.GetEntityId(), scene = instance.scene.path,
                 position = new[] { p.x, p.y, p.z },
             });
             return ExitCode.Success;

@@ -1,0 +1,100 @@
+{
+  "fit": {
+    "frames": 107,
+    "points": 1632,
+    "loss": {
+      "tracks": 0.17706923186779022,
+      "smooth": 0.00016348547069355845,
+      "smooth_path": 1.2215332390042022e-06,
+      "economy": 0.00037223726394586265,
+      "ground": 0.0003647259436547756,
+      "slide": 0.00014322010974865407
+    },
+    "kept_share": 0.9694246589573607,
+    "residual_px": {
+      "mean": 0.6084503531455994,
+      "max": 0.956739604473114,
+      "p90_points": 1.2694728016853343
+    }
+  },
+  "frames": 107,
+  "loop": {
+    "start": 12,
+    "frames": 82,
+    "seconds": 3.4167,
+    "seam": 0.2663
+  },
+  "contacts": [
+    {
+      "joint": "bone_16",
+      "start": 0.0,
+      "end": 3.4167
+    },
+    {
+      "joint": "bone_17",
+      "start": 0.0,
+      "end": 3.4167
+    },
+    {
+      "joint": "bone_20",
+      "start": 0.0,
+      "end": 3.4167
+    },
+    {
+      "joint": "bone_21",
+      "start": 0.0,
+      "end": 3.4167
+    }
+  ],
+  "travel_speed": 0.002534146187826991,
+  "onsets": [
+    3.08,
+    2.74,
+    0.96,
+    1.2,
+    1.9,
+    3.22,
+    2.92,
+    1.46,
+    2.02,
+    1.04,
+    2.24,
+    3.28,
+    0.52,
+    2.5,
+    0.64,
+    2.14
+  ],
+  "entry": {
+    "prompt": "An object waves its left hand",
+    "loop": true,
+    "fps": 24.0,
+    "source": "video",
+    "video": "clips/apeman_idle_rifle/video.webm",
+    "loop_frames": 82,
+    "events": [
+      {
+        "time": 0.0,
+        "type": "contact",
+        "joint": "bone_16"
+      },
+      {
+        "time": 0.0,
+        "type": "contact",
+        "joint": "bone_17"
+      },
+      {
+        "time": 0.0,
+        "type": "contact",
+        "joint": "bone_20"
+      },
+      {
+        "time": 0.0,
+        "type": "contact",
+        "joint": "bone_21"
+      }
+    ],
+    "sound": "clips/apeman_idle_rifle/waves_its_left_hand.wav",
+    "glb": "clips/apeman_idle_rifle/waves_its_left_hand.glb"
+  }
+}

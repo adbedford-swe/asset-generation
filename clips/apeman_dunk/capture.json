@@ -1,0 +1,83 @@
+{
+  "fit": {
+    "frames": 107,
+    "points": 1632,
+    "loss": {
+      "tracks": 0.14734259247779846,
+      "smooth": 0.0036765739787369967,
+      "smooth_path": 0.0005952400388196111,
+      "economy": 0.0016918010078370571,
+      "ground": 0.00045893812784925103,
+      "slide": 0.0015986434882506728
+    },
+    "kept_share": 0.9452954048140044,
+    "residual_px": {
+      "mean": 0.7201626300811768,
+      "max": 1.5219666957855225,
+      "p90_points": 1.2169381260871885
+    }
+  },
+  "frames": 107,
+  "loop": {
+    "start": 81,
+    "frames": 10,
+    "seconds": 0.4167,
+    "seam": 0.0195
+  },
+  "contacts": [
+    {
+      "joint": "bone_16",
+      "start": 0.0,
+      "end": 0.4167
+    },
+    {
+      "joint": "bone_17",
+      "start": 0.0,
+      "end": 0.4167
+    },
+    {
+      "joint": "bone_20",
+      "start": 0.0,
+      "end": 0.4167
+    },
+    {
+      "joint": "bone_21",
+      "start": 0.0,
+      "end": 0.4167
+    }
+  ],
+  "travel_speed": 0.0002523794100852683,
+  "onsets": [],
+  "entry": {
+    "prompt": "An object dunks an invisible ball into an invisible hoop as though they were playing basketball",
+    "loop": true,
+    "fps": 24.0,
+    "source": "video",
+    "video": "clips/apeman_dunk/video.webm",
+    "loop_frames": 10,
+    "events": [
+      {
+        "time": 0.0,
+        "type": "contact",
+        "joint": "bone_16"
+      },
+      {
+        "time": 0.0,
+        "type": "contact",
+        "joint": "bone_17"
+      },
+      {
+        "time": 0.0,
+        "type": "contact",
+        "joint": "bone_20"
+      },
+      {
+        "time": 0.0,
+        "type": "contact",
+        "joint": "bone_21"
+      }
+    ],
+    "sound": "clips/apeman_dunk/dunks_an_invisible_ball.wav",
+    "glb": "clips/apeman_dunk/dunks_an_invisible_ball.glb"
+  }
+}
