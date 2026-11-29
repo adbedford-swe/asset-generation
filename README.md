@@ -228,10 +228,17 @@ whole method short of the video model.
 
 | Clip | Exact tracks | CoTracker3 | Standing still | Ground speed: exact, CoTracker (truth) |
 |---|---|---|---|---|
-| Khronos Fox walk | 0.7% | 3.7% | 4.9% | 103, 57 /s (101) |
-| Khronos Fox survey (looking around) | 0.1% | 1.2% | 2.3% | |
-| Khronos Fox run | 2.6% | 5.4% | 8.7% | 130, 65 /s (179) |
-| assetgen's fox, UniMate's walk, camera following | | 1.2% | 2.2% | |
+| Khronos Fox walk | 0.7% | 3.4% | 4.9% | 102, 55 /s (101) |
+| Khronos Fox survey (looking around) | 0.2% | 1.2%\* | 2.3% | |
+| Khronos Fox run | 2.6%\* | 5.4%\* | 8.7% | 130, 65 /s\* (179) |
+| assetgen's fox, UniMate's walk, camera following | | 1.2%\* | 2.2% | |
+
+\* Measured before CoTracker's certainty was kept as a weight and the outline was fitted; being measured again.
+
+On a real MiniMax-H3 video (the apeman waving its left hand), CoTracker's predictor marked the waved arm hidden
+for the whole wave, so the fitted arm stayed down: the fitted mesh's outline overlapped the video's by 0.81 over
+the wave. Keeping CoTracker's certainty as a weight raised that to 0.91, with the arm raised and waving, and
+fitting the outline to 0.93.
 
 What the tracker costs depends on the texture. The Khronos Fox is painted in large flat colours, where tracked
 points drift; on the texture assetgen bakes for its own fox, the tracked fit is within 1.2 to 1.6%. Speed is
