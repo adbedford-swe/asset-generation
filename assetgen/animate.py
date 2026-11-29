@@ -342,18 +342,21 @@ def main(argv=None) -> None:
     ap.add_argument("--video_view_yaw", type=float, default=None,
                     help="where the videos' camera stands, degrees round from the character's front")
     ap.add_argument("--video_depth", action="store_true", help="fit [video] clips to estimated depth too")
+    ap.add_argument("--video_views", default=None, help="[video] prompts: several cameras, degrees round from the character's front, e.g. 35,-55: every camera's tracks pull on one skeleton, so limbs swung towards one camera are seen side on by another")
+    ap.add_argument("--video_layout", choices=["panels", "clips"], default=None, help="[video] prompts: several cameras: panels side by side in one video (one performance), or separate clips")
     a = ap.parse_args(argv)
     llm = {"base_url": a.llm_base_url, "model": a.llm_model} if a.llm_base_url else None
     video = None
     if any(from_video(p) for p in a.prompt):
-        from .capture.video import VideoSpec
+        from .capture.video import VideoSpec, parse_views
 
         width = height = None
         if a.video_size:
             width, height = (int(v) for v in a.video_size.lower().split("x"))
         video = VideoSpec.from_env(backend=a.video_backend, url=a.video_url, model=a.video_model,
                                    command=a.video_command, steps=a.video_steps, width=width, height=height,
-                                   view_yaw=a.video_view_yaw)
+                                   view_yaw=a.video_view_yaw, views=parse_views(a.video_views) or None,
+                                   layout=a.video_layout)
     run(Path(a.rigged), Path(a.out), a.prompt, a.name, a.device, a.repetitions, a.seed, a.cfg_scale, llm=llm,
         loop=a.loop, flow_steps=a.flow_steps, fbx=a.fbx, video=video, subject=a.subject,
         video_depth=a.video_depth)

@@ -418,3 +418,109 @@ def test_capture_refuses_a_video_that_does_not_start_on_the_start_frame(creature
     with pytest.raises(ValueError, match="does not start on the start frame"):
         capture_run.capture(creature_glb, "An object waves.", tmp_path / "clip", VideoSpec(width=160, height=160),
                             video=tmp_path / "other.mp4", device="cpu", log=lambda *_: None)
+
+
+def reach(rig: RigModel, frames: int):
+    """The arm swinging forward and back towards a camera in front (about the x axis, in depth), legs still."""
+    t = torch.arange(frames, dtype=torch.float32)
+    rot, tr = rig.zeros(frames)
+    rot[:, rig.names.index("arm"), 0] = 0.9 * torch.sin(2 * np.pi * t / 24) * torch.clamp(t / 6, max=1)
+    return rot, tr
+
+
+def test_a_second_camera_sees_what_the_first_cannot(creature_glb):
+    """An arm swinging towards a camera in front barely moves in its picture; side on, it sweeps across it."""
+    from assetgen.capture.fit import View, fit_views
+
+    g = AnimatedGLB(creature_glb)
+    rig = RigModel(g)
+    truth = reach(rig, 24)
+    with torch.no_grad():
+        rest = rig.pose_points(rig.vertex_basis(), *rig.zeros(1))[0].numpy()
+
+    def view(yaw):
+        cam = start_camera(rest, 192, 192, yaw_deg=yaw)
+        _, mask, face, bary = render_start(rest, rig.faces, cam, g.uvs, g.texture)
+        seeds = seed_points(mask, face, bary, 400, inset=1)
+        return View(cam, seeds, *track.exact(rig, *truth, seeds, cam))
+
+    opts = FitOptions(iterations=250, refine=60)
+    front = view(0.0)
+
+    def arm_error(views):
+        r = fit_views(rig, views, opts, log=lambda *_: None)
+        return bench.per_joint_error(rig, (r.rotation, r.translation), truth)["arm"]
+
+    alone = arm_error([front])
+    both = arm_error([front, view(90.0)])
+    assert both < 0.5 * alone, (alone, both)
+
+
+def test_alignment_puts_a_retimed_performance_back_in_step():
+    from assetgen.capture.align import resample, warp
+
+    t = np.arange(90, dtype=np.float64)
+    a = np.sin(2 * np.pi * t / 30)[:, None]
+    where_b = t + 6 * np.sin(2 * np.pi * t / 89)              # b is a, running ahead then behind
+    b = np.sin(2 * np.pi * np.clip(where_b, 0, 89) / 30)[:, None]
+    feats = lambda x: np.c_[x, 4 * np.gradient(x[:, 0])]  # noqa: E731
+    w = warp(feats(a), feats(b))
+    assert w[0] == 0 and w[-1] == 89 and np.all(np.diff(w) >= 0)
+    assert np.abs(resample(b, w) - a).mean() < 0.4 * np.abs(b - a).mean()
+
+
+def test_capture_from_side_by_side_panels(creature_glb, tmp_path, monkeypatch):
+    """Two cameras' renders of one motion side by side in one video: each panel tracked on its own, one
+    skeleton fitted to both."""
+    import imageio.v3 as iio
+
+    spec = VideoSpec(width=160, height=160, views=(0.0, 90.0))
+    g, rig, cams = capture_run.prepare_views(creature_glb, tmp_path / "clip", spec)
+    assert (tmp_path / "clip" / "views" / "0" / "start.png").exists()
+    truth = reach(rig, 48)
+    panels = [bench.render_video(rig, *truth, cam, g.uvs, g.texture, light=False) for cam, _, _ in cams]
+    split = np.concatenate(panels, axis=2)
+    split[:, :, 160 - capture_run.DIVIDER:160 + capture_run.DIVIDER] = capture_run.DIVIDER_GREY
+    iio.imwrite(tmp_path / "split.mp4", split, fps=24)
+    exact = {id(seeds): track.exact(rig, *truth, seeds, cam) for cam, seeds, _ in cams}
+
+    def tracker(frames, seeds, **_):  # the seeds are rebuilt by capture; match them by their pixels
+        for cam, s, _ in cams:
+            if np.array_equal(s.pixels, seeds.pixels) and frames.shape[2] == 160:
+                return exact[id(s)]
+        raise AssertionError("unexpected seeds")
+
+    monkeypatch.setattr(track, "cotracker", tracker)
+    entry = capture_run.capture(creature_glb, "An object swings its arm. [video]", tmp_path / "clip", spec,
+                                video=tmp_path / "split.mp4", device="cpu", opts=FitOptions(iterations=200, refine=40),
+                                log=lambda *_: None)
+    report = json.loads((tmp_path / "clip" / "swings_its_arm.json").read_text())
+    assert report["views"] == [0.0, 90.0] and len(report["fit"]["views"]) == 2
+    assert all(v["residual_px"]["mean"] < 1.0 for v in report["fit"]["views"])
+    assert (tmp_path / "clip" / "start_0_90.png").exists() and Path(entry["glb"]).exists()
+
+
+def test_capture_from_separate_clips_lines_them_up(creature_glb, tmp_path, monkeypatch):
+    """Two cameras, each with its own video of the motion performed with its own timing: the clips are lined
+    up in time before one skeleton is fitted to both."""
+    import imageio.v3 as iio
+
+    spec = VideoSpec(width=160, height=160, views=(0.0, 90.0), layout="clips")
+    g, rig, cams = capture_run.prepare_views(creature_glb, tmp_path / "clip", spec)
+    truth = reach(rig, 48)
+    performances = [truth, bench.performed_again(truth, 1, amplitude=0.0)]
+    exact, paths = {}, []
+    for k, ((cam, seeds, _), motion) in enumerate(zip(cams, performances)):
+        paths.append(tmp_path / f"clip{k}.mp4")
+        iio.imwrite(paths[-1], bench.render_video(rig, *motion, cam, g.uvs, g.texture, light=False), fps=24)
+        exact[k] = (seeds.pixels, track.exact(rig, *motion, seeds, cam))
+
+    def tracker(frames, seeds, **_):
+        return next(t for pixels, t in exact.values() if np.array_equal(pixels, seeds.pixels))
+
+    monkeypatch.setattr(track, "cotracker", tracker)
+    capture_run.capture(creature_glb, "An object swings its arm. [video]", tmp_path / "clip", spec, video=paths,
+                        device="cpu", opts=FitOptions(iterations=200, refine=40), log=lambda *_: None)
+    report = json.loads((tmp_path / "clip" / "swings_its_arm.json").read_text())
+    assert report["layout"] == "clips" and len(report["alignment"]) == 1
+    assert all(v["residual_px"]["mean"] < 1.5 for v in report["fit"]["views"])
