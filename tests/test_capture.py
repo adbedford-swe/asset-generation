@@ -158,6 +158,16 @@ def test_contacts_and_footsteps(creature_glb):
     assert {c["joint"] for c in found} <= {"leg_l", "leg_r", "hips"} and found
     steps = motion.footsteps(found)
     assert all(e["type"] == "contact" for e in steps) and steps == sorted(steps, key=lambda e: e["time"])
+    assert all(e["time"] > 0 for e in steps)
+
+
+def test_standing_still_takes_no_steps(creature_glb):
+    rig = RigModel(AnimatedGLB(creature_glb))
+    rot, tr = rig.zeros(48)
+    rot[:, 3, 2] = torch.sin(torch.arange(48) / 6.0)          # only the arm moves; the feet stay planted
+    found = motion.contacts(rig, motion.Motion(rot, tr, torch.zeros(48, 2)), fps=24)
+    assert found and all(c["start"] == 0 for c in found)
+    assert motion.footsteps(found) == []
 
 
 def test_phases_of_a_one_shot_and_sound_onsets(creature_glb):
@@ -285,11 +295,11 @@ def test_sdcpp_video_job_selects_the_h3_files_and_unloads(tmp_path):
         server.shutdown()
     assert out.read_bytes() == b"WEBM"
     paths = [p for p, _, _ in StubImageServer.requests]
-    assert paths == ["/sdcpp/v1/vid_gen", "/sdcpp/v1/models/unload"]
-    body = StubImageServer.requests[0][1]
+    assert paths == ["/sdcpp/v1/models/load", "/sdcpp/v1/vid_gen", "/sdcpp/v1/models/unload"]
+    loaded, body = StubImageServer.requests[0][1], StubImageServer.requests[1][1]
     assert body["init_image"] == body["end_image"] == base64.b64encode(b"PNG").decode()
     assert body["video_frames"] == 56 and body["fps"] == 24 and body["sample_params"]["sample_steps"] == 8
-    assert body["model"] == {"recipe": "minimax-h3-fl2va", "models": {
+    assert loaded == {"recipe": "minimax-h3-fl2va", "models": {
         "diffusion_model": "diffusion_models/minimax_h3_fl2va-Q4_K_M.gguf",
         "llm": "text_encoders/qwen3vl_32b_minimax_h3-Q4_K_M.gguf",
         "vae": "vae/minimax_h3_video_vae_fp16.safetensors",
@@ -318,7 +328,7 @@ def test_capture_from_a_video_file_end_to_end(creature_glb, tmp_path, monkeypatc
     spec = VideoSpec(width=160, height=160)
     g, rig, cam, seeds = capture_run.prepare(creature_glb, tmp_path / "start", spec)
     truth = swing(rig, 72, period=16.0)
-    frames = bench.render_video(rig, *truth, cam, g.uvs, g.texture)
+    frames = bench.render_video(rig, *truth, cam, g.uvs, g.texture, light=False)  # starts on the start frame
     iio.imwrite(tmp_path / "given.mp4", frames, fps=24)
     exact = track.exact(rig, *truth, seeds, cam)
     calls = []
@@ -331,7 +341,8 @@ def test_capture_from_a_video_file_end_to_end(creature_glb, tmp_path, monkeypatc
     assert entry["loop_frames"] in (16, 32, 48)
     assert Path(entry["glb"]).exists() and AnimatedGLB(entry["glb"]).animations == ["marches_on_the_spot"]
     assert all(e["joint"] in ("leg_l", "leg_r", "hips") for e in entry["events"] if e["type"] == "contact")
-    report = json.loads((tmp_path / "clip" / "capture.json").read_text())
+    report = json.loads((tmp_path / "clip" / "marches_on_the_spot.json").read_text())
+    assert (tmp_path / "clip" / "marches_on_the_spot_tracks.npz").exists()
     assert report["fit"]["residual_px"]["mean"] < 1.0
 
     # Through the motion stage: made once, then reused.
@@ -379,3 +390,31 @@ def test_cotracker_weights_already_on_disk_are_used(tmp_path, monkeypatch):
     weights.parent.mkdir(parents=True)
     weights.write_bytes(b"w")
     assert thirdparty.require_capture(log=lambda *_: None) == weights
+
+
+def test_silhouette_masks_and_distances():
+    from assetgen.capture.silhouette import Silhouette, masks
+
+    frames = np.full((2, 40, 60, 3), 255, np.uint8)
+    frames[:, 10:30, 20:40] = (200, 120, 40)                   # a box on a white background
+    mask = masks(frames)
+    assert mask[0, 20, 30] and not mask[0, 2, 2] and abs(int(mask[0].sum()) - 20 * 20) <= 4  # corners may round
+    s = Silhouette(mask, samples=200)
+    ys, xs = np.mgrid[10:30:2, 20:40:2]
+    covering = torch.tensor(np.stack([xs.ravel() + 0.5, ys.ravel() + 0.5], 1), dtype=torch.float32)[None]
+    outside, uncovered = s.distances(covering, np.array([0]))
+    assert float(outside) < 0.05 and float(uncovered) < 2.0
+    shifted = covering + torch.tensor([25.0, 0.0])             # moved off the box to the right
+    outside, uncovered = s.distances(shifted, np.array([0]))
+    assert float(outside) > 5 and float(uncovered) > 5
+
+
+def test_capture_refuses_a_video_that_does_not_start_on_the_start_frame(creature_glb, tmp_path):
+    import imageio.v3 as iio
+
+    frames = np.full((8, 160, 160, 3), 255, np.uint8)
+    frames[:, 40:120, 60:100] = (30, 90, 200)                  # some other picture, as a reference-mode video draws
+    iio.imwrite(tmp_path / "other.mp4", frames, fps=24)
+    with pytest.raises(ValueError, match="does not start on the start frame"):
+        capture_run.capture(creature_glb, "An object waves.", tmp_path / "clip", VideoSpec(width=160, height=160),
+                            video=tmp_path / "other.mp4", device="cpu", log=lambda *_: None)

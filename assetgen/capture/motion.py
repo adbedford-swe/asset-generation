@@ -198,5 +198,7 @@ def onsets(samples: np.ndarray, rate: int, frame: float = 0.02, threshold: float
 
 
 def footsteps(found: list[dict]) -> list[dict]:
-    """Events for contacts beginning: ``{"time", "type": "contact", "joint"}``."""
-    return [{"time": c["start"], "type": "contact", "joint": c["joint"]} for c in found]
+    """Events for contacts beginning: ``{"time", "type": "contact", "joint"}``. A part already resting on the
+    ground as the clip starts has taken no step (feet planted through an idle, say); in a loop, a contact that
+    runs across the seam begins at its later stretch, which has its own event."""
+    return [{"time": c["start"], "type": "contact", "joint": c["joint"]} for c in found if c["start"] > 0]

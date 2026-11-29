@@ -79,13 +79,16 @@ def contact_speed(rig: RigModel, rotation, translation, fps: float, band: float 
     return float(np.median(speeds)) if speeds else None
 
 
-def render_video(rig: RigModel, rotation, translation, cam, uvs, texture) -> np.ndarray:
+def render_video(rig: RigModel, rotation, translation, cam, uvs, texture, light: bool = True) -> np.ndarray:
+    """The posed sequence as video frames (T, H, W, 3) uint8; ``light`` shades it by a light above and to the
+    side, so depth shows, while the start frame stays as rendered (unlit)."""
     from ..preview import render_mesh
 
     with torch.no_grad():
         verts = rig.pose_points(rig.vertex_basis(), rotation, translation).cpu().numpy()
-    light = (-cam.view[0, :3] + 1.5 * torch.tensor([0.0, 1.0, 0.0]) - 0.5 * cam.view[2, :3]).tolist()
-    return np.stack([(render_mesh(v, rig.faces, cam, uvs, texture, light=light)[0].numpy() * 255).round()
+    direction = (-cam.view[0, :3] + 1.5 * torch.tensor([0.0, 1.0, 0.0]) - 0.5 * cam.view[2, :3]).tolist()
+    return np.stack([(render_mesh(v, rig.faces, cam, uvs, texture, light=direction if light else None)[0].numpy()
+                      * 255).round()
                      .astype(np.uint8) for v in verts])
 
 
@@ -131,7 +134,7 @@ def contact_sheet(rig: RigModel, fitted, truth, cam_side, frames: int = 6, size:
 def run(glb: Path, anim: str, out: Path, tracker: str = "exact", fps: float = 24.0, seconds: float = 3.0,
         size: int = 512, points: int = 1500, device: str = "cpu", opts: FitOptions | None = None,
         yaw: float = 35.0, elevation: float = 10.0, depth: str = "none", fill: float = 0.6, follow: bool = False,
-        log=print) -> dict:
+        silhouette: bool = True, log=print) -> dict:
     """Play ``anim`` of ``glb`` from rest, track it, fit it, and score the fit; writes ``out/bench.json`` and a
     side-on comparison, ``out/compare_side.png``. ``depth``: none, model (Depth Anything on the rendered
     video) or truth (the exact relative depth, what a perfect depth estimate would give)."""
@@ -151,7 +154,7 @@ def run(glb: Path, anim: str, out: Path, tracker: str = "exact", fps: float = 24
 
     t0 = time.time()
     frames = None
-    if tracker != "exact" or depth == "model":
+    if tracker != "exact" or depth == "model" or silhouette:
         import imageio.v3 as iio
 
         frames = render_video(rig, *truth, cam, g.uvs, g.texture)
@@ -172,13 +175,18 @@ def run(glb: Path, anim: str, out: Path, tracker: str = "exact", fps: float = 24
         observed = depth_model.sample(depth_model.estimate(frames, device=device, log=log), tracks)
 
     t0 = time.time()
-    result = fit(rig, seeds, tracks, visible, cam, opts, depth=observed, log=log)
+    outline = None
+    if silhouette:
+        from .silhouette import Silhouette, masks
+
+        outline = Silhouette(masks(frames), device=rig.device, dtype=rig.dtype)
+    result = fit(rig, seeds, tracks, visible, cam, opts, depth=observed, silhouette=outline, log=log)
     t_fit = time.time() - t0
     fitted = (result.rotation, result.translation)
     scores = score(rig, fitted, truth, cam)
     # The objective at the truth: lower than at the fit means the optimiser stopped short of it; higher
     # means the objective itself prefers the fit, so better terms, not more iterations, are needed.
-    objective = Objective(rig, seeds, tracks, visible, cam, opts, observed)
+    objective = Objective(rig, seeds, tracks, visible, cam, opts, observed, outline)
     with torch.no_grad():
         still = torch.zeros(len(tracks), 2, dtype=truth[1].dtype)
         at_truth = {k: float(v) for k, v in objective.terms(*truth, still, np.arange(len(tracks))).items()}
@@ -187,14 +195,15 @@ def run(glb: Path, anim: str, out: Path, tracker: str = "exact", fps: float = 24
     speed = {"fitted": float(result.travel[len(result.travel) // 4:].mean(0).norm() * fps),
              "planted": contact_speed(rig, *truth, fps), "hub": travel_speed(rig, g, ai)}
     report = {"glb": str(glb), "anim": g.animations[ai], "tracker": tracker, "depth": depth, "fill": fill,
-              "follow": follow,
+              "follow": follow, "silhouette": silhouette,
               "frames": len(tracks), "joints": rig.n_joints, "hub": rig.names[rig.hub],
               "visible_share": float(np.mean(visible)), "speed": speed,
               "seconds": {"track": round(t_track, 1), "fit": round(t_fit, 1)}, **result.report,
               "loss_at_truth": at_truth, "error": scores}
     (out / "bench.json").write_text(json.dumps(report, indent=2))
     f, r = scores["fit"], scores["rest"]
-    log(f"[bench] {Path(glb).stem}/{g.animations[ai]} ({tracker}, depth {depth}): "
+    log(f"[bench] {Path(glb).stem}/{g.animations[ai]} ({tracker}, depth {depth}, "
+        f"{'silhouette' if silhouette else 'no silhouette'}): "
         f"vertex error {f['vertex_mean']:.2%} of size (across view {f['across_view']:.2%}, "
         f"along {f['along_view']:.2%}; standing still: {r['vertex_mean']:.2%}); "
         f"travel {speed['fitted']:.3g}/s (feet slide at {speed['planted'] or 0:.3g}/s, "
@@ -220,6 +229,8 @@ def main(argv=None) -> None:
     ap.add_argument("--yaw", type=float, default=35.0)
     ap.add_argument("--elevation", type=float, default=10.0)
     ap.add_argument("--fill", type=float, default=0.6, help="share of the frame the character spans")
+    ap.add_argument("--no-silhouette", action="store_true", help="fit without the frames' outlines")
+    ap.add_argument("--silhouette-weight", type=float, default=FitOptions.silhouette)
     ap.add_argument("--follow", action="store_true",
                     help="the camera follows the character, as a video that returns to its start frame tends to")
     ap.add_argument("--economy", type=float, default=FitOptions.economy)
@@ -228,8 +239,8 @@ def main(argv=None) -> None:
     a = ap.parse_args(argv)
     run(Path(a.glb), a.anim, Path(a.out), a.tracker, seconds=a.seconds, size=a.size, points=a.points,
         device=a.device, opts=FitOptions(iterations=a.iterations, economy=a.economy, ground=a.ground, slide=a.slide,
-                                         depth=a.depth_weight), yaw=a.yaw, elevation=a.elevation, depth=a.depth,
-        fill=a.fill, follow=a.follow)
+                                         depth=a.depth_weight, silhouette=a.silhouette_weight), yaw=a.yaw, elevation=a.elevation, depth=a.depth,
+        fill=a.fill, follow=a.follow, silhouette=not a.no_silhouette)
 
 
 if __name__ == "__main__":

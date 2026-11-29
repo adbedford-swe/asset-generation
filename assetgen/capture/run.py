@@ -1,13 +1,15 @@
 """One clip from one motion prompt: start frame, video, tracks, fit, timing, glTF.
 
-    <out>/<clip>/
-      start.png, start_mask.png, camera.json, seeds.npz    the start frame and its seeds
-      video.webm                                           the generated (or given) video
-      tracks.npz                                           tracks, visibility, sampled depth
-      motion.npz                                           the fitted motion, before looping
+    <folder>/
+      start.png, start_mask.png, camera.json, seeds.npz    the start frame and its seeds (the character's)
+      <clip>.webm                                          the generated video
+      <clip>_tracks.npz                                    tracks, certainty, sampled depth
+      <clip>_motion.npz                                    the fitted motion, before looping
       <clip>.glb                                           the asset with the clip
       <clip>.wav                                           its sound, when the video has one
-      capture.json                                         what was measured
+      <clip>.json                                          what was measured
+
+Everything a clip makes is named after it, so several clips of one character can share a folder.
 """
 from __future__ import annotations
 
@@ -25,8 +27,13 @@ from . import motion as motion_
 from .camera import render_start, seed_points, start_camera, write_start
 from .fit import FitOptions, fit
 from .rig import RigModel
+from .silhouette import Silhouette, masks
 from .video import DEFAULT_RECIPE, FPS, VideoSpec, generate, read_audio, read_frames, video_prompt, write_audio
 
+# Mean RGB difference over the character between a video's first frame and the start frame. Videos made from
+# the start frame by MiniMax-H3's first/last-frame mode measured 0.04 to 0.05 (compression); one from its
+# reference mode, which draws its own first frame, 0.33.
+START_MATCH = 0.15
 LOOP_SECONDS = 4.2      # a loop's video: 107 frames, room for the ease out of rest, cycles, the ease back
 ONCE_SECONDS = 2.2      # 56 frames
 
@@ -42,6 +49,15 @@ def prepare(asset: Path, folder: Path, spec: VideoSpec, points: int = 1500, devi
     seeds = seed_points(mask, face, bary, points, rgb=rgb)
     write_start(folder, rgb, cam, seeds, mask)
     return g, rig, cam, seeds
+
+
+def start_difference(frame: np.ndarray, folder: Path) -> float:
+    """How far a video frame is from the start frame in ``folder``, over the character (mean RGB in [0, 1])."""
+    from PIL import Image
+
+    start = np.asarray(Image.open(folder / "start.png").convert("RGB"), dtype=np.float32) / 255
+    mask = np.asarray(Image.open(folder / "start_mask.png")) > 127
+    return float(np.abs(frame.astype(np.float32) / 255 - start).mean(-1)[mask].mean())
 
 
 def capture(asset: Path, prompt: str, folder: Path, spec: VideoSpec, subject: str | None = None, seed: int = 0,
@@ -62,23 +78,34 @@ def capture(asset: Path, prompt: str, folder: Path, spec: VideoSpec, subject: st
     if video is None:
         seconds = LOOP_SECONDS if loops else ONCE_SECONDS
         video = generate(video_prompt(text, subject), folder / "start.png", folder / "start.png", seconds, spec,
-                         seed, folder / "video.webm", log)
+                         seed, folder / f"{name}.webm", log)
     frames, fps = read_frames(video, cam.width, cam.height)
     if abs(fps - FPS) > 0.5:
         log(f"[capture] note: the video runs at {fps:g} fps")
+    first, last = start_difference(frames[0], folder), start_difference(frames[-1], folder)
+    if first > START_MATCH:
+        raise ValueError(
+            f"{video} does not start on the start frame (its first frame differs by {first:.2f} on the character; "
+            f"one made from it differs by under {START_MATCH}). Every tracked point is a known point on the mesh "
+            f"only because the video starts on {folder / 'start.png'}: make it with a first-frame mode "
+            f"(MiniMax-H3 FL2VA or I2VA), not from references (Ref2VA).")
+    ends_on_start = last <= START_MATCH
+    if not ends_on_start:
+        log(f"[capture] the video does not end on the start frame (differs by {last:.2f}); its end is left free")
     tracks, visible = track.cotracker(frames, seeds, device=dev, log=log)
     observed = None
     if depth:
         from . import depth as depth_
 
         observed = depth_.sample(depth_.estimate(frames, device=dev, log=log), tracks)
-    np.savez(folder / "tracks.npz", tracks=tracks, visible=visible,
+    np.savez(folder / f"{name}_tracks.npz", tracks=tracks, visible=visible,
              **({"depth": observed} if observed is not None else {}))
 
-    opts = opts or FitOptions(anchor_end=True)
-    result = fit(rig, seeds, tracks, visible, cam, opts, depth=observed, log=log)
+    opts = opts or FitOptions(anchor_end=ends_on_start)
+    outline = Silhouette(masks(frames), device=rig.device, dtype=rig.dtype)
+    result = fit(rig, seeds, tracks, visible, cam, opts, depth=observed, silhouette=outline, log=log)
     m = motion_.Motion(result.rotation, result.translation, result.travel)
-    np.savez(folder / "motion.npz", rotation=m.rotation.cpu().numpy(), translation=m.translation.cpu().numpy(),
+    np.savez(folder / f"{name}_motion.npz", rotation=m.rotation.cpu().numpy(), translation=m.translation.cpu().numpy(),
              travel=m.travel.cpu().numpy())
 
     audio = read_audio(video)
@@ -114,7 +141,7 @@ def capture(asset: Path, prompt: str, folder: Path, spec: VideoSpec, subject: st
     glb = clip_.write(asset, rig, m, fps, folder / f"{name}.glb", name=name,
                       extras={k: entry[k] for k in ("prompt", "loop", "fps", "source")})
     entry["glb"] = str(glb)
-    (folder / "capture.json").write_text(json.dumps({**report, "entry": entry}, indent=2, default=float))
+    (folder / f"{name}.json").write_text(json.dumps({**report, "entry": entry}, indent=2, default=float))
     return entry
 
 

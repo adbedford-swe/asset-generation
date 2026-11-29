@@ -242,7 +242,7 @@ def run_video(asset: Path, out_dir: Path, prompts: list[str], spec=None, subject
         settings = {k_: v for k_, v in asdict(spec).items() if k_ != "keep_loaded"}
         key = _file_key(asset, prompt, subject, seed + k, depth, json.dumps(settings, sort_keys=True))
         stamp = folder / ".assetgen_key"
-        record = folder / "capture.json"
+        record = folder / f"{clip_name(text)}.json"
         if stamp.exists() and stamp.read_text() == key and record.exists():
             entry = json.loads(record.read_text())["entry"]
             if Path(entry["glb"]).exists():
