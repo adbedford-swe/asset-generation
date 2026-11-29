@@ -1,0 +1,261 @@
+{
+  "fit": {
+    "frames": 107,
+    "points": 1415,
+    "loss": {
+      "tracks": 0.2794834077358246,
+      "smooth": 0.003268525470048189,
+      "smooth_path": 4.719615390058607e-05,
+      "economy": 0.008263670839369297,
+      "silhouette": 0.10784481465816498,
+      "ground": 0.0002363482490181923,
+      "slide": 0.0030010996852070093
+    },
+    "kept_share": 0.9031677747360187,
+    "residual_px": {
+      "mean": 0.9771887063980103,
+      "max": 1.6397181749343872,
+      "p90_points": 1.9202974081039432
+    }
+  },
+  "frames": 107,
+  "loop": {
+    "start": 12,
+    "frames": 82,
+    "seconds": 3.4167,
+    "seam": 0.3361
+  },
+  "contacts": [
+    {
+      "joint": "bone_28",
+      "start": 0.0,
+      "end": 0.5833
+    },
+    {
+      "joint": "bone_29",
+      "start": 0.0,
+      "end": 0.5833
+    },
+    {
+      "joint": "bone_32",
+      "start": 0.0,
+      "end": 0.5833
+    },
+    {
+      "joint": "bone_33",
+      "start": 0.0,
+      "end": 0.5833
+    },
+    {
+      "joint": "bone_28",
+      "start": 0.6667,
+      "end": 0.7083
+    },
+    {
+      "joint": "bone_29",
+      "start": 0.6667,
+      "end": 0.7083
+    },
+    {
+      "joint": "bone_32",
+      "start": 0.875,
+      "end": 0.9167
+    },
+    {
+      "joint": "bone_33",
+      "start": 0.875,
+      "end": 0.9167
+    },
+    {
+      "joint": "bone_32",
+      "start": 1.0833,
+      "end": 1.4167
+    },
+    {
+      "joint": "bone_33",
+      "start": 1.375,
+      "end": 1.4167
+    },
+    {
+      "joint": "bone_32",
+      "start": 1.5,
+      "end": 1.5417
+    },
+    {
+      "joint": "bone_33",
+      "start": 1.5,
+      "end": 1.5417
+    },
+    {
+      "joint": "bone_28",
+      "start": 1.6667,
+      "end": 1.7083
+    },
+    {
+      "joint": "bone_29",
+      "start": 1.6667,
+      "end": 2.5
+    },
+    {
+      "joint": "bone_32",
+      "start": 1.6667,
+      "end": 1.8333
+    },
+    {
+      "joint": "bone_33",
+      "start": 1.6667,
+      "end": 1.875
+    },
+    {
+      "joint": "bone_28",
+      "start": 1.7917,
+      "end": 2.5
+    },
+    {
+      "joint": "bone_33",
+      "start": 1.9583,
+      "end": 2.0
+    },
+    {
+      "joint": "bone_29",
+      "start": 2.5833,
+      "end": 3.4167
+    },
+    {
+      "joint": "bone_28",
+      "start": 2.6667,
+      "end": 3.4167
+    },
+    {
+      "joint": "bone_32",
+      "start": 2.6667,
+      "end": 3.4167
+    },
+    {
+      "joint": "bone_33",
+      "start": 2.6667,
+      "end": 3.4167
+    }
+  ],
+  "travel_speed": 0.014923334587365389,
+  "onsets": [
+    2.16,
+    1.04,
+    2.78,
+    2.98,
+    0.52,
+    1.92,
+    1.66,
+    2.02,
+    2.92,
+    0.66,
+    0.62,
+    3.38,
+    2.84,
+    3.08,
+    0.78,
+    0.74
+  ],
+  "entry": {
+    "prompt": "The character throws a big uppercut",
+    "loop": true,
+    "fps": 24.0,
+    "source": "video",
+    "video": "clips/jungle_native_uppercut/the_character_throws_a.webm",
+    "loop_frames": 82,
+    "events": [
+      {
+        "time": 0.6667,
+        "type": "contact",
+        "joint": "bone_28"
+      },
+      {
+        "time": 0.6667,
+        "type": "contact",
+        "joint": "bone_29"
+      },
+      {
+        "time": 0.875,
+        "type": "contact",
+        "joint": "bone_32"
+      },
+      {
+        "time": 0.875,
+        "type": "contact",
+        "joint": "bone_33"
+      },
+      {
+        "time": 1.0833,
+        "type": "contact",
+        "joint": "bone_32"
+      },
+      {
+        "time": 1.375,
+        "type": "contact",
+        "joint": "bone_33"
+      },
+      {
+        "time": 1.5,
+        "type": "contact",
+        "joint": "bone_32"
+      },
+      {
+        "time": 1.5,
+        "type": "contact",
+        "joint": "bone_33"
+      },
+      {
+        "time": 1.6667,
+        "type": "contact",
+        "joint": "bone_28"
+      },
+      {
+        "time": 1.6667,
+        "type": "contact",
+        "joint": "bone_29"
+      },
+      {
+        "time": 1.6667,
+        "type": "contact",
+        "joint": "bone_32"
+      },
+      {
+        "time": 1.6667,
+        "type": "contact",
+        "joint": "bone_33"
+      },
+      {
+        "time": 1.7917,
+        "type": "contact",
+        "joint": "bone_28"
+      },
+      {
+        "time": 1.9583,
+        "type": "contact",
+        "joint": "bone_33"
+      },
+      {
+        "time": 2.5833,
+        "type": "contact",
+        "joint": "bone_29"
+      },
+      {
+        "time": 2.6667,
+        "type": "contact",
+        "joint": "bone_28"
+      },
+      {
+        "time": 2.6667,
+        "type": "contact",
+        "joint": "bone_32"
+      },
+      {
+        "time": 2.6667,
+        "type": "contact",
+        "joint": "bone_33"
+      }
+    ],
+    "sound": "clips/jungle_native_uppercut/the_character_throws_a.wav",
+    "glb": "clips/jungle_native_uppercut/the_character_throws_a.glb"
+  }
+}

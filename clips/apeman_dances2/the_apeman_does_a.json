@@ -1,0 +1,191 @@
+{
+  "fit": {
+    "frames": 107,
+    "points": 1368,
+    "loss": {
+      "tracks": 0.7659388184547424,
+      "smooth": 0.029058285057544708,
+      "smooth_path": 0.00012390519259497523,
+      "economy": 0.016330748796463013,
+      "silhouette": 0.17793545126914978,
+      "ground": 0.0015835737576708198,
+      "slide": 0.0040374258533120155
+    },
+    "kept_share": 0.8804973108436872,
+    "residual_px": {
+      "mean": 1.5044665336608887,
+      "max": 2.1684186458587646,
+      "p90_points": 3.2619968652725215
+    }
+  },
+  "frames": 107,
+  "loop": {
+    "start": 12,
+    "frames": 82,
+    "seconds": 3.4167,
+    "seam": 0.4885
+  },
+  "contacts": [
+    {
+      "joint": "bone_20",
+      "start": 0.2083,
+      "end": 0.4583
+    },
+    {
+      "joint": "bone_21",
+      "start": 0.2083,
+      "end": 0.4583
+    },
+    {
+      "joint": "bone_16",
+      "start": 0.625,
+      "end": 1.1667
+    },
+    {
+      "joint": "bone_17",
+      "start": 0.625,
+      "end": 1.1667
+    },
+    {
+      "joint": "bone_20",
+      "start": 1.0417,
+      "end": 1.4583
+    },
+    {
+      "joint": "bone_21",
+      "start": 1.125,
+      "end": 1.4583
+    },
+    {
+      "joint": "bone_20",
+      "start": 1.5833,
+      "end": 1.6667
+    },
+    {
+      "joint": "bone_21",
+      "start": 1.5833,
+      "end": 1.6667
+    },
+    {
+      "joint": "bone_16",
+      "start": 2.0417,
+      "end": 2.625
+    },
+    {
+      "joint": "bone_17",
+      "start": 2.0417,
+      "end": 2.625
+    },
+    {
+      "joint": "bone_20",
+      "start": 2.875,
+      "end": 2.9167
+    },
+    {
+      "joint": "bone_16",
+      "start": 3.3333,
+      "end": 3.4167
+    },
+    {
+      "joint": "bone_17",
+      "start": 3.3333,
+      "end": 3.4167
+    }
+  ],
+  "travel_speed": 0.08935600519180298,
+  "onsets": [
+    0.5,
+    2.38,
+    3.32,
+    0.98,
+    1.44,
+    1.68,
+    3.08,
+    1.92,
+    2.14,
+    1.2,
+    0.74,
+    2.74,
+    2.84,
+    2.62,
+    2.28,
+    2.98
+  ],
+  "entry": {
+    "prompt": "The apeman does a robot dance",
+    "loop": true,
+    "fps": 24.0,
+    "source": "video",
+    "video": "clips/apeman_dances2/the_apeman_does_a.webm",
+    "loop_frames": 82,
+    "events": [
+      {
+        "time": 0.2083,
+        "type": "contact",
+        "joint": "bone_20"
+      },
+      {
+        "time": 0.2083,
+        "type": "contact",
+        "joint": "bone_21"
+      },
+      {
+        "time": 0.625,
+        "type": "contact",
+        "joint": "bone_16"
+      },
+      {
+        "time": 0.625,
+        "type": "contact",
+        "joint": "bone_17"
+      },
+      {
+        "time": 1.0417,
+        "type": "contact",
+        "joint": "bone_20"
+      },
+      {
+        "time": 1.125,
+        "type": "contact",
+        "joint": "bone_21"
+      },
+      {
+        "time": 1.5833,
+        "type": "contact",
+        "joint": "bone_20"
+      },
+      {
+        "time": 1.5833,
+        "type": "contact",
+        "joint": "bone_21"
+      },
+      {
+        "time": 2.0417,
+        "type": "contact",
+        "joint": "bone_16"
+      },
+      {
+        "time": 2.0417,
+        "type": "contact",
+        "joint": "bone_17"
+      },
+      {
+        "time": 2.875,
+        "type": "contact",
+        "joint": "bone_20"
+      },
+      {
+        "time": 3.3333,
+        "type": "contact",
+        "joint": "bone_16"
+      },
+      {
+        "time": 3.3333,
+        "type": "contact",
+        "joint": "bone_17"
+      }
+    ],
+    "sound": "clips/apeman_dances2/the_apeman_does_a.wav",
+    "glb": "clips/apeman_dances2/the_apeman_does_a.glb"
+  }
+}

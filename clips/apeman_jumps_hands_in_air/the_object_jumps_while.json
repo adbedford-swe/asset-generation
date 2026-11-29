@@ -1,0 +1,68 @@
+{
+  "fit": {
+    "frames": 107,
+    "points": 1368,
+    "loss": {
+      "tracks": 0.2842780649662018,
+      "smooth": 0.0031914154533296824,
+      "smooth_path": 0.00011682349577313289,
+      "economy": 0.004015373531728983,
+      "silhouette": 0.1694840043783188,
+      "ground": 0.0009105069912038743,
+      "slide": 0.0017634400865063071
+    },
+    "kept_share": 0.874253433828286,
+    "residual_px": {
+      "mean": 0.8878376483917236,
+      "max": 1.5656367540359497,
+      "p90_points": 1.800782227516176
+    }
+  },
+  "frames": 107,
+  "loop": {
+    "start": 84,
+    "frames": 10,
+    "seconds": 0.4167,
+    "seam": 0.0358
+  },
+  "contacts": [
+    {
+      "joint": "bone_16",
+      "start": 0.0,
+      "end": 0.4167
+    },
+    {
+      "joint": "bone_17",
+      "start": 0.0,
+      "end": 0.4167
+    },
+    {
+      "joint": "bone_20",
+      "start": 0.0,
+      "end": 0.4167
+    },
+    {
+      "joint": "bone_21",
+      "start": 0.0,
+      "end": 0.4167
+    }
+  ],
+  "travel_speed": 0.007904495811089873,
+  "onsets": [
+    0.08,
+    0.22,
+    0.36,
+    0.3
+  ],
+  "entry": {
+    "prompt": "The object jumps while putting their hands in the air",
+    "loop": true,
+    "fps": 24.0,
+    "source": "video",
+    "video": "clips/apeman_jumps_hands_in_air/the_object_jumps_while.webm",
+    "loop_frames": 10,
+    "events": [],
+    "sound": "clips/apeman_jumps_hands_in_air/the_object_jumps_while.wav",
+    "glb": "clips/apeman_jumps_hands_in_air/the_object_jumps_while.glb"
+  }
+}
