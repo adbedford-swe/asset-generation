@@ -175,9 +175,14 @@ uv run assetgen run --image fox.png --out outputs/fox --height 0.6 \
    any program makes it instead (sd-cli with the options your machine needs, for instance), and
    `assetgen capture start` writes the start frame for a video made by hand.
 3. **Tracks.** Points spread over the start frame are followed through the video with CoTracker3. Since each
-   began on a known point of the mesh, each track says where that point went. A point inside a patch of flat
-   colour can drift across it without the picture changing, so each is trusted by how much texture surrounds it
-   (Shi and Tomasi's corner measure).
+   began on a known point of the mesh, each track says where that point went. This only holds if the video
+   starts on the start frame, so a video that does not (one made from references, by H3's Ref2VA mode, say) is
+   refused; one that does not also end on it has its end left free. Each point carries two weights:
+   - how sure CoTracker is that it sees the point, as a number. CoTracker's own predictor calls a point hidden
+     below 0.9, and a limb moving fast often is while in plain view: a waved arm came back hidden for the whole
+     wave, and the fitted arm stayed down.
+   - how much texture surrounds it (Shi and Tomasi's corner measure): a point inside flat colour can drift
+     across it without the picture changing.
 4. **Fit.** Joint rotations (and the hips' path) are fitted so those points land on their tracks. Nothing
    here knows about anatomy, so any rig works. One camera cannot see depth, so the fit also uses:
    - **the ground:** nothing sinks into it, and what rests on it does not slide. A foot on the ground has only
@@ -187,12 +192,15 @@ uv run assetgen run --image fox.png --out outputs/fox --height 0.6 \
      character shows its planted feet sliding back, and that velocity is its ground speed.
    - **lost tracks:** a skeleton moves rigidly, so after a first fit a point the tracker lost lands far from
      its track; those observations are dropped and the clip fitted again.
-   - **depth, optionally:** `--video-depth` adds Depth Anything V2 Small's relative depth of each frame, up to
-     a scale and offset per frame. In both cases measured it made the fit worse (exact tracks on the Khronos
-     walk 1.5% to 2.5%; CoTracker on the generated fox walking across the frame 5.1% to 7.0%), so it is off.
+   - **the outline:** the background is plain, so each frame's silhouette is whatever differs from it. The posed
+     mesh stays inside each frame's outline and fills it, which holds a limb the tracker was unsure of.
+   - **depth, optionally:** `--video-depth` adds Depth Anything V2 Large's relative depth of each frame, up
+     to a scale and offset per frame. With the Small model, in both cases measured it made the fit worse
+     (exact tracks on the Khronos walk 1.5% to 2.5%; CoTracker on the generated fox walking across the frame
+     5.1% to 7.0%), so it is off; the Large model has not been measured.
 5. **Timing.** A loop is the stretch of the clip that best repeats itself, closed so its ends meet. A clip's
    **contacts** (part of the body coming to rest on the ground, by the bone that carries it) become footstep
-   events. A one-shot's **phases** (wind-up, active, recovery) come from how fast its fastest parts move, and
+   events; feet that stay planted from the first frame, through an idle or a wave, take no steps. A one-shot's **phases** (wind-up, active, recovery) come from how fast its fastest parts move, and
    its **impact** is the strongest sound onset inside the active phase, since H3 makes a soundtrack with the
    picture. The sound goes with the clip.
 
@@ -369,7 +377,8 @@ Objects with the same label share one prop, made from the clearest cut-out: the 
 picture's edge. `--each` makes every one its own. Cut-outs go straight to Idol with their transparency. `--redraw 0.4`
 redraws each one in the scene's style first, which completes parts that other objects hid. `<out>_found.png` shows
 what was found, every object's base and height, and a 1 m grid on the ground plane, so you can check the
-reading before spending GPU time on the objects. The models (about 1.2 GB, Apache-2.0) download on first use.
+reading before spending GPU time on the objects. The models download on first use. Hugging Face lists Grounding
+DINO, SAM and the outdoor depth model as Apache-2.0, and gives no licence for the indoor depth model.
 
 **Which approach for which job:**
 
@@ -588,6 +597,10 @@ uv run assetgen capture bench --glb Fox.glb --anim Walk --out bench/fox_walk    
 uv run assetgen setup --capture                                                           # fetch CoTracker ahead of time
 ```
 
+Clips of one character can share a folder: the start frame, camera and seeds are the character's, and everything
+a clip makes is named after it (`pounces.webm`, `pounces.glb`, `pounces.wav`, `pounces.json` with what was
+measured, `pounces_tracks.npz`, `pounces_motion.npz`).
+
 ## How it works, and why
 
 **Orientation.** Idol writes its PLY Y-down (its z-up object turned +90 degrees about X) at whatever yaw the image
@@ -667,8 +680,8 @@ real Godot, for a character, props and a scene.
 
 Idol is Apache-2.0 and SkinTokens is MIT. UniMate's code is MIT, but its released checkpoints are CC BY-NC 4.0, so
 characters animated with them are for non-commercial use. Motion from video tracks points with CoTracker3, whose
-code and weights are CC BY-NC 4.0 too; Depth Anything V2 Small is Apache-2.0. Check MiniMax-H3's own licence for
-what you make with it.
+code and weights are CC BY-NC 4.0 too, as is Depth Anything V2 Large, used with `--video-depth`. Check MiniMax-H3's
+own licence for what you make with it.
 
 The fox in `docs/` began as the Khronos glTF sample Fox (low-poly fox by PixelMannen, CC0): `assetgen synth` turned
 it into a splat and a picture, and its mesh, rig and clips above were generated from those.

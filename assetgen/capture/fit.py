@@ -12,6 +12,8 @@ track says it is (a robust loss, over visible points), plus:
   back at the character's speed; travel takes that up, and is that speed.
 - smoothness: joint rotations, the hub's path and the travel accelerate little from frame to frame;
 - economy: of the poses that explain the tracks, the one closest to rest.
+- silhouette, when the frames' outlines are known (:mod:`assetgen.capture.silhouette`): the posed mesh stays
+  inside each frame's outline and fills it, which holds limbs the tracker followed with little certainty.
 
 The start frame is the render the tracks were seeded on, so it is pinned to the rest pose; so is the
 last when the video was asked to end on that render too.
@@ -35,6 +37,8 @@ class FitOptions:
     smooth_path: float = 0.3     # acceleration of the hub's path and of travel, in asset sizes
     economy: float = 0.02        # squared rotation away from rest
     depth: float = 2.0           # disagreement with the frames' relative depth (see depth.py)
+    silhouette: float = 0.03     # per pixel of mesh outside the frames' outlines, and of outline left uncovered
+    silhouette_points: int = 800
     ground: float = 200.0        # sinking below the ground, in asset sizes squared
     slide: float = 200.0         # sliding of points resting on the ground, in asset sizes squared
     slide_scale: float = 0.004   # a slide per frame, in asset sizes, past which the penalty only grows slowly
@@ -90,7 +94,7 @@ class Objective:
     """The fit's loss, by term, for a pose sequence at some of the clip's frames."""
 
     def __init__(self, rig, seeds: Seeds, tracks: np.ndarray, visible: np.ndarray, cam, opts: FitOptions,
-                 depth: np.ndarray | None = None):
+                 depth: np.ndarray | None = None, silhouette=None):
         dev, dt = rig.device, rig.dtype
         self.rig, self.cam, self.opts = rig, cam, opts
         self.T = len(tracks)
@@ -100,6 +104,11 @@ class Objective:
         self.trust = torch.as_tensor(seeds.weights(), dtype=dt, device=dev)
         self.weight = torch.as_tensor(visible, dtype=dt, device=dev) * self.trust[None]
         self.observed = torch.as_tensor(depth, dtype=dt, device=dev) if depth is not None else None
+        self.silhouette = silhouette
+        if silhouette is not None:
+            rng = np.random.default_rng(1)
+            n = len(rig.vertices)
+            self.outline_basis = rig.vertex_basis(rng.choice(n, min(n, opts.silhouette_points), replace=False))
         self.scale = rig.size
         with torch.no_grad():
             self.floor = float(rig.pose_points(self.ground_basis, *rig.zeros(1))[0, :, 1].min())
@@ -124,6 +133,10 @@ class Objective:
             from .depth import affine_residual
 
             out["depth"] = o.depth * affine_residual(1 / z.clamp_min(1e-6), self.observed[frames], w).mean()
+        if self.silhouette is not None and o.silhouette > 0:
+            outline_xy, _ = project(rig.pose_points(self.outline_basis, r, t), self.cam)
+            outside, uncovered = self.silhouette.distances(outline_xy, frames)
+            out["silhouette"] = o.silhouette * (outside + uncovered)
         g = rig.pose_points(self.ground_basis, r, t)
         height = g[..., 1] - self.floor
         out["ground"] = o.ground * (torch.relu(-height) / scale).pow(2).sum(-1).mean()
@@ -181,15 +194,16 @@ def _solve(objective: "Objective", rotation, translation, travel, frames: np.nda
 
 
 def fit(rig, seeds: Seeds, tracks: np.ndarray, visible: np.ndarray, cam, opts: FitOptions | None = None,
-        depth: np.ndarray | None = None, log=print) -> Fit:
-    """``depth``: optional relative inverse depth (T, N) at the tracks (:mod:`assetgen.capture.depth`).
+        depth: np.ndarray | None = None, silhouette=None, log=print) -> Fit:
+    """``depth``: optional relative inverse depth (T, N) at the tracks (:mod:`assetgen.capture.depth`);
+    ``silhouette``: optional outlines of the frames (:class:`assetgen.capture.silhouette.Silhouette`).
 
     Fitted coarse to fine in time. Then, with ``opts.reject``, the tracks are checked against the fit: a
     skeleton moves rigidly, so a point a tracker lost (it slid onto the background, or onto another limb)
     lands far from its track. Those observations, and tracks that are mostly that, are dropped and the clip
     is fitted again from where it got to."""
     opts = opts or FitOptions()
-    objective = Objective(rig, seeds, tracks, visible, cam, opts, depth)
+    objective = Objective(rig, seeds, tracks, visible, cam, opts, depth, silhouette)
     T = objective.T
     rotation, translation = rig.zeros(T)
     travel = torch.zeros(T, 2, dtype=rig.dtype, device=rig.device)
@@ -201,20 +215,24 @@ def fit(rig, seeds: Seeds, tracks: np.ndarray, visible: np.ndarray, cam, opts: F
                                                opts.iterations if last else opts.iterations // 2,
                                                opts.refine if last else 0)
 
-    vis = np.asarray(visible, dtype=bool)
+    seen = np.asarray(visible, dtype=np.float64)      # 0/1, or a tracker's certainty
+    vis = seen > 0.5
     kept = vis.copy()
     if opts.reject > 0 and vis.any():
         with torch.no_grad():
             xy, _ = project(rig.pose_points(objective.basis, rotation, translation), cam)
             d = (xy - objective.target).norm(dim=-1).cpu().numpy()
         limit = max(opts.reject_px, opts.reject * float(np.median(d[vis])))
-        kept = vis & (d < limit)
-        lost = np.array([np.median(d[:, n][vis[:, n]]) > limit if vis[:, n].any() else True for n in range(d.shape[1])])
-        kept[:, lost] = False
+        near = d < limit
+        lost = np.array([np.median(d[:, n][vis[:, n]]) > limit if vis[:, n].any() else False
+                         for n in range(d.shape[1])])
+        near[:, lost] = False
+        kept = vis & near
         if kept.sum() < vis.sum():
             log(f"[capture] dropped {1 - kept.sum() / vis.sum():.1%} of the tracked points as lost "
                 f"(off the fit by over {limit:.1f} px; {int(lost.sum())} whole tracks)")
-            objective.weight = torch.as_tensor(kept, dtype=rig.dtype, device=rig.device) * objective.trust[None]
+            weight = torch.as_tensor(seen * near, dtype=rig.dtype, device=rig.device)
+            objective.weight = weight * objective.trust[None]
             rotation, translation, travel = _solve(objective, rotation, translation, travel, np.arange(T), opts,
                                                    opts.iterations // 2, opts.refine)
 

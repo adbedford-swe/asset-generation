@@ -1,4 +1,5 @@
-"""Point tracks through a clip: (T, N, 2) pixel positions and (T, N) visibility for the start frame's seeds.
+"""Point tracks through a clip: (T, N, 2) pixel positions and (T, N) visibility for the start frame's seeds,
+as a boolean (exact) or as the tracker's certainty from 0 to 1 (CoTracker).
 
 ``exact`` follows the seeds through a known animation (the benchmark's ground truth); ``cotracker``
 tracks them through a video with CoTracker3 (offline), which follows any surface, so it suits any
@@ -38,30 +39,48 @@ def exact(rig, rotation: torch.Tensor, translation: torch.Tensor, seeds: Seeds, 
 
 def cotracker(frames: np.ndarray, seeds: Seeds, device: str = "cuda", chunk: int = 2048,
               log=print) -> tuple[np.ndarray, np.ndarray]:
-    """CoTracker3 (offline) on ``frames`` (T, H, W, 3) uint8, queried at the seeds on frame 0."""
+    """CoTracker3 (offline) on ``frames`` (T, H, W, 3) uint8, queried at the seeds on frame 0. Returns the
+    tracks and, per point and frame, how sure CoTracker is that it sees the point (0 to 1).
+
+    The model is run directly rather than through its predictor, which calls a point visible only above
+    0.9 and drops the confidence it also predicts: a limb moving fast is often below that while in plain
+    view, and a fit told it is hidden leaves it at rest. Here the visibility times the confidence, as
+    CoTracker's own online predictor combines them, is kept as a weight. As in the offline predictor, the
+    video is resized to the model's resolution and a 6 x 6 grid of support points goes with the queries."""
     import sys
+
+    import torch.nn.functional as F
 
     from ..thirdparty import cotracker_dir, require_capture
 
     checkpoint = require_capture(log)
     if str(cotracker_dir()) not in sys.path:
         sys.path.insert(0, str(cotracker_dir()))
+    from cotracker.models.core.model_utils import get_points_on_a_grid
     from cotracker.predictor import CoTrackerPredictor
 
     dev = torch.device(device if device != "cuda" or torch.cuda.is_available() else "cpu")
     log(f"[capture] tracking {len(seeds.pixels)} points through {len(frames)} frames with CoTracker3 on {dev}")
-    model = CoTrackerPredictor(checkpoint=None, window_len=60, v2=False)
-    model.model.load_state_dict(torch.load(checkpoint, map_location="cpu"))
-    model = model.to(dev).eval()
-    video = torch.as_tensor(np.ascontiguousarray(frames)).permute(0, 3, 1, 2)[None].float().to(dev)
-    tracks, visible = [], []
-    # CoTracker's coordinates put pixel centres on integers.
-    q = torch.as_tensor(seeds.pixels - 0.5, dtype=torch.float32)
+    predictor = CoTrackerPredictor(checkpoint=None, window_len=60, v2=False)
+    predictor.model.load_state_dict(torch.load(checkpoint, map_location="cpu"))
+    model = predictor.model.to(dev).eval()
+    h, w = predictor.interp_shape
+    T, H, W = frames.shape[:3]
+    video = torch.as_tensor(np.ascontiguousarray(frames)).permute(0, 3, 1, 2).float().to(dev)
+    video = F.interpolate(video, (h, w), mode="bilinear", align_corners=True)[None]
+    # CoTracker's coordinates put pixel centres on integers, and resize with corners aligned.
+    to_model = torch.tensor([(w - 1) / (W - 1), (h - 1) / (H - 1)])
+    q = torch.as_tensor(seeds.pixels - 0.5, dtype=torch.float32) * to_model
+    support = get_points_on_a_grid(predictor.support_grid_size, (h, w))[0].cpu()
+    tracks, seen = [], []
     with torch.no_grad():
         for i in range(0, len(q), chunk):
-            part = q[i:i + chunk]
+            part = torch.cat([q[i:i + chunk], support])
             queries = torch.cat([torch.zeros(len(part), 1), part], 1)[None].to(dev)
-            xy, vis = model(video, queries=queries)
-            tracks.append(xy[0].cpu() + 0.5)
-            visible.append(vis[0].cpu())
-    return torch.cat(tracks, 1).numpy().astype(np.float32), torch.cat(visible, 1).numpy().astype(bool)
+            xy, vis, conf, _ = model(video=video, queries=queries, iters=6)
+            n = min(chunk, len(q) - i)
+            xy, p = xy[0, :, :n].cpu(), (vis * conf)[0, :, :n].cpu()
+            xy[0], p[0] = q[i:i + n], 1.0  # the query frame is where the points were placed
+            tracks.append(xy / to_model + 0.5)
+            seen.append(p)
+    return torch.cat(tracks, 1).numpy().astype(np.float32), torch.cat(seen, 1).numpy().astype(np.float32)

@@ -1,6 +1,6 @@
 """Relative depth for every frame, sampled where the tracks are.
 
-Depth Anything V2 (Large, Apache-2.0) estimates each frame's relative inverse depth. Its scale and
+Depth Anything V2 (Large, CC BY-NC 4.0) estimates each frame's relative inverse depth. Its scale and
 offset drift from frame to frame, so the fit only asks that the posed mesh's inverse depth at the
 tracked points matches it up to a per-frame scale and offset: which parts are nearer than which.
 """
