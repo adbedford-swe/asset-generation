@@ -8,6 +8,12 @@
 * Otherwise (the sampler): the released checkpoint's config samples on ``cuda``;
   without a GPU, sample on the CPU instead. Sampling goes through
   ``assetgen.motion_sampler`` (fixed-step solve, seamless loops).
+* Training (fine-tuning on harvested clips, :mod:`assetgen.learn.harvest`): UniMate's
+  sampler passes its dataset to ``torch.utils.data.Sampler.__init__``, which torch 2.x no
+  longer takes; the argument is dropped. UniMate sizes its joint and depth embeddings from
+  the training data, so a small fine-tuning set would build a model too small for the released
+  checkpoint; with ``ASSETGEN_UNIMATE_SIZES=<max_joints>,<max_depth>`` (the released run's) the
+  dataset is built at those sizes, the way UniMate's own sampling builds it.
 
     python -m assetgen.unimate_compat [--blender] <script.py | -m module> [args...]
 """
@@ -34,6 +40,37 @@ def _patch_device() -> None:
         return config
 
     MainConfig.from_json = cpu_from_json
+
+
+def _patch_sampler() -> None:
+    import torch.utils.data as data
+
+    init = data.Sampler.__init__
+
+    def sampler_init(self, data_source=None):
+        init(self)
+
+    try:
+        init(object.__new__(data.Sampler), None)
+    except TypeError:  # this torch no longer takes the data source
+        data.Sampler.__init__ = sampler_init
+
+
+def _patch_sizes() -> None:
+    sizes = os.environ.get("ASSETGEN_UNIMATE_SIZES")
+    if not sizes:
+        return
+    joints, depth = (int(v) for v in sizes.split(","))
+    from unimate.dataset.mixture import dataset as mixture
+
+    init = mixture.Mixture.__init__
+
+    def sized_init(self, *args, **kwargs):
+        if not kwargs.get("prebuilt_max_joints"):
+            kwargs["prebuilt_max_joints"], kwargs["prebuilt_max_depth"] = joints, depth
+        init(self, *args, **kwargs)
+
+    mixture.Mixture.__init__ = sized_init
 
 
 def _patch_blender() -> None:
@@ -64,6 +101,8 @@ def main() -> None:
     args = sys.argv[1:]
     if args[0] != "--blender":
         _patch_device()
+        _patch_sampler()
+        _patch_sizes()
         from .motion_sampler import install
 
         install()

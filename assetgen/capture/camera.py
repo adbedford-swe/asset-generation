@@ -31,6 +31,10 @@ def start_camera(vertices: np.ndarray, width: int = 640, height: int = 640, yaw_
     character covers, and a long body's sphere would leave most of the frame empty."""
     vertices = np.asarray(vertices, dtype=np.float64)
     lo, hi = vertices.min(0), vertices.max(0)
+    if len(vertices) > 4000:  # the silhouette's extent, from a spread of the vertices and the extreme ones
+        keep = np.unique(np.r_[np.linspace(0, len(vertices) - 1, 4000).astype(int),
+                               vertices.argmin(0), vertices.argmax(0)])
+        vertices = vertices[keep]
     target = (lo + hi) / 2
     yaw, el = math.radians(yaw_deg), math.radians(elevation_deg)
     toward = np.array([math.sin(yaw) * math.cos(el), math.sin(el), math.cos(yaw) * math.cos(el)])

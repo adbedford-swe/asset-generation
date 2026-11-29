@@ -1,7 +1,8 @@
 """Point tracks through a clip: (T, N, 2) pixel positions and (T, N) visibility for the start frame's seeds,
 as a boolean (exact) or as the tracker's certainty from 0 to 1 (CoTracker).
 
-``exact`` follows the seeds through a known animation (the benchmark's ground truth); ``cotracker``
+``correspondence`` finds them in each frame with the surface correspondence model
+(:mod:`assetgen.learn.corr`), trained on renders of characters; ``exact`` follows the seeds through a known animation (the benchmark's ground truth); ``cotracker``
 tracks them through a video with CoTracker3 (offline), which follows any surface, so it suits any
 anatomy. CoTracker runs from a pinned checkout (:mod:`assetgen.thirdparty`); its code and weights are
 CC BY-NC 4.0.
@@ -84,3 +85,29 @@ def cotracker(frames: np.ndarray, seeds: Seeds, device: str = "cuda", chunk: int
             tracks.append(xy / to_model + 0.5)
             seen.append(p)
     return torch.cat(tracks, 1).numpy().astype(np.float32), torch.cat(seen, 1).numpy().astype(np.float32)
+
+
+_MODELS: dict = {}
+
+
+def correspondence(frames: np.ndarray, seeds: Seeds, rig, cam, start_rgb: np.ndarray, start_mask: np.ndarray,
+                   model_path, device: str = "cuda", log=print) -> tuple[np.ndarray, np.ndarray]:
+    """The seeds found in every frame by the surface correspondence model at ``model_path``."""
+    from ..learn import corr
+
+    key = (str(model_path), device)
+    if key not in _MODELS:
+        _MODELS[key] = corr.load(model_path, device)
+    return corr.track(_MODELS[key], frames, seeds, rig, cam, start_rgb, start_mask, log=log)
+
+
+def track_with(name: str, frames: np.ndarray, seeds: Seeds, rig, cam, start_rgb: np.ndarray,
+               start_mask: np.ndarray, device: str = "cuda", model_path=None, log=print):
+    """Tracks by ``name``: "cotracker", or "corr" (the correspondence model at ``model_path``)."""
+    if name == "corr":
+        if not model_path:
+            raise ValueError("the correspondence tracker needs a model: --corr-model, or ASSETGEN_CORR_MODEL")
+        return correspondence(frames, seeds, rig, cam, start_rgb, start_mask, model_path, device, log)
+    if name != "cotracker":
+        raise ValueError(f"unknown tracker {name!r}: cotracker or corr")
+    return cotracker(frames, seeds, device=device, log=log)

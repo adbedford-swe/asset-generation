@@ -10,6 +10,13 @@ import torch.nn.functional as F
 from .splats import Camera, Gaussians, make_camera, render
 
 
+def _tensor(x, dtype, dev) -> torch.Tensor:
+    """Arrays or tensors (already on the device, as callers that render many times keep them) as tensors."""
+    if torch.is_tensor(x):
+        return x.to(device=dev, dtype=dtype)
+    return torch.as_tensor(np.array(x), dtype=dtype, device=dev)
+
+
 def render_mesh(vertices, faces, cam: Camera, uvs=None, texture=None, vertex_colors=None,
                 background=(1.0, 1.0, 1.0), shade: bool = True, chunk: int = 1 << 20, wrap: bool = False,
                 return_depth: bool = False, return_faces: bool = False, light=None):
@@ -19,8 +26,8 @@ def render_mesh(vertices, faces, cam: Camera, uvs=None, texture=None, vertex_col
     ``wrap`` repeats the texture for UVs outside [0, 1], as a tiling ground's are. ``light`` (a world
     direction towards the light) shades every surface, textured or not, by a directional light."""
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    V = torch.as_tensor(np.asarray(vertices), dtype=torch.float32, device=dev)
-    Fc = torch.as_tensor(np.asarray(faces), dtype=torch.long, device=dev)
+    V = _tensor(vertices, torch.float32, dev)
+    Fc = _tensor(faces, torch.long, dev)
     H, W = cam.height, cam.width
     R, t = cam.view[:3, :3].to(dev), cam.view[:3, 3].to(dev)
     pc = V @ R.T + t
@@ -78,16 +85,16 @@ def render_mesh(vertices, faces, cam: Camera, uvs=None, texture=None, vertex_col
     f = Fc[fbuf[hit]]
     w = bbuf[hit]
     if texture is not None and uvs is not None:
-        UV = torch.as_tensor(np.asarray(uvs), dtype=torch.float32, device=dev)
+        UV = _tensor(uvs, torch.float32, dev)
         uv = (UV[f] * w[..., None]).sum(1)
         if wrap:
             uv = uv.remainder(1.0)
-        tex = torch.as_tensor(np.asarray(texture), dtype=torch.float32, device=dev) / 255.0
+        tex = _tensor(texture, torch.float32, dev) / 255.0
         grid = (uv * 2 - 1).view(1, 1, -1, 2)  # glTF uv: v down, matches image rows
         col = F.grid_sample(tex.permute(2, 0, 1)[None], grid, mode="bilinear", align_corners=False,
                             padding_mode="border" if wrap else "zeros")[0, :, 0].T
     elif vertex_colors is not None:
-        VC = torch.as_tensor(np.asarray(vertex_colors), dtype=torch.float32, device=dev)
+        VC = _tensor(vertex_colors, torch.float32, dev)
         col = (VC[f] * w[..., None]).sum(1)
     else:
         col = torch.full((len(hit), 3), 0.8, device=dev)

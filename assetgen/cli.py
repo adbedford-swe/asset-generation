@@ -21,6 +21,7 @@
   assetgen synth --mesh Fox.glb --out testdata/fox      (Idol-like test input from a mesh)
   assetgen capture clip --asset outputs/fox/2_rig/rigged.glb --prompt "An object pounces. [once]" --out clips/pounce
   assetgen capture bench --glb Fox.glb --anim Walk --out bench/fox_walk   (score motion from video on a known clip)
+  assetgen learn corr-train|init-train|score|rate|score-train|harvest ...   (dedicated models of motion from video)
 """
 from __future__ import annotations
 
@@ -94,6 +95,8 @@ def _add_run_options(ap: argparse.ArgumentParser) -> None:
     ap.add_argument("--video-steps", type=int, default=None)
     ap.add_argument("--video-view-yaw", type=float, default=None,
                     help="[video] prompts: where the camera stands, degrees round from the character's front")
+    ap.add_argument("--video-candidates", type=int, default=None,
+                    help="[video] prompts: videos made per clip from different seeds, keeping the best-scoring clip")
     ap.add_argument("--video-views", default=None, help="[video] prompts: several cameras, degrees round from the character's front, e.g. 35,-55: every camera's tracks pull on one skeleton, so limbs swung towards one camera are seen side on by another")
     ap.add_argument("--video-layout", choices=["panels", "clips"], default=None,
                     help="[video] prompts: several cameras: panels side by side in one video (one performance), or separate clips")
@@ -130,7 +133,7 @@ def _options(a, out: Path, image: Path | None, ply: Path | None, reference: Path
                         ("--video_model", a.video_model), ("--video_command", a.video_command),
                         ("--video_size", a.video_size), ("--video_steps", a.video_steps),
                         ("--video_view_yaw", a.video_view_yaw), ("--video_views", a.video_views),
-                        ("--video_layout", a.video_layout)):
+                        ("--video_layout", a.video_layout), ("--video_candidates", a.video_candidates)):
         if value is not None:
             video_args += [flag, str(value)]
     if a.video_depth:
@@ -338,6 +341,12 @@ def cmd_capture(a) -> None:
         capture(a.rest)
 
 
+def cmd_learn(a) -> None:
+    from .learn.cli import main as learn
+
+    learn(a.rest)
+
+
 def cmd_synth(a) -> None:
     import torch
     from PIL import Image
@@ -390,6 +399,10 @@ def main(argv=None) -> None:
     cap = sub.add_parser("capture", add_help=False,
                          help="motion from video: the start frame, one clip, or the benchmark (start|clip|bench)")
     cap.set_defaults(func=cmd_capture)
+
+    lrn = sub.add_parser("learn", add_help=False,
+                         help="dedicated models: corr-train, init-train, score, rate, score-train, harvest")
+    lrn.set_defaults(func=cmd_learn)
 
     for command, text in (("serve", "HTTP API and web UI on one port (see assetgen serve --help)"),
                           ("webui", "same as serve")):
@@ -489,7 +502,7 @@ def main(argv=None) -> None:
     y.set_defaults(func=cmd_synth)
 
     a, rest = ap.parse_known_args(argv)
-    if a.cmd in ("serve", "webui", "capture"):
+    if a.cmd in ("serve", "webui", "capture", "learn"):
         a.rest = rest
     elif rest:
         ap.error(f"unrecognized arguments: {' '.join(rest)}")

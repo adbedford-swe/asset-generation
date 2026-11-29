@@ -231,7 +231,7 @@ def run_video(asset: Path, out_dir: Path, prompts: list[str], spec=None, subject
     """A clip from video for each prompt; one already made the same way is reused."""
     from dataclasses import asdict
 
-    from .capture.run import capture
+    from .capture.run import capture_best
     from .capture.video import VideoSpec
 
     spec = spec or VideoSpec.from_env()
@@ -249,7 +249,8 @@ def run_video(asset: Path, out_dir: Path, prompts: list[str], spec=None, subject
                 log(f"[animate] {text!r} from video: up to date")
                 clips.append(entry)
                 continue
-        clips.append(capture(asset, prompt, folder, spec, subject, seed + k, device=device, depth=depth, log=log))
+        clips.append(capture_best(asset, prompt, folder, spec, subject, seed + k, device=device, depth=depth,
+                                  log=log))
         stamp.write_text(key)
     return clips
 
@@ -342,6 +343,8 @@ def main(argv=None) -> None:
     ap.add_argument("--video_view_yaw", type=float, default=None,
                     help="where the videos' camera stands, degrees round from the character's front")
     ap.add_argument("--video_depth", action="store_true", help="fit [video] clips to estimated depth too")
+    ap.add_argument("--video_candidates", type=int, default=None,
+                    help="[video] prompts: videos made per clip, keeping the best-scoring")
     ap.add_argument("--video_views", default=None, help="[video] prompts: several cameras, degrees round from the character's front, e.g. 35,-55: every camera's tracks pull on one skeleton, so limbs swung towards one camera are seen side on by another")
     ap.add_argument("--video_layout", choices=["panels", "clips"], default=None, help="[video] prompts: several cameras: panels side by side in one video (one performance), or separate clips")
     a = ap.parse_args(argv)
@@ -356,7 +359,7 @@ def main(argv=None) -> None:
         video = VideoSpec.from_env(backend=a.video_backend, url=a.video_url, model=a.video_model,
                                    command=a.video_command, steps=a.video_steps, width=width, height=height,
                                    view_yaw=a.video_view_yaw, views=parse_views(a.video_views) or None,
-                                   layout=a.video_layout)
+                                   layout=a.video_layout, candidates=a.video_candidates)
     run(Path(a.rigged), Path(a.out), a.prompt, a.name, a.device, a.repetitions, a.seed, a.cfg_scale, llm=llm,
         loop=a.loop, flow_steps=a.flow_steps, fbx=a.fbx, video=video, subject=a.subject,
         video_depth=a.video_depth)

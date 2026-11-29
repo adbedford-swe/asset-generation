@@ -163,13 +163,17 @@ def per_joint_error(rig: RigModel, fitted, truth) -> dict:
 
 
 def make_view(rig: RigModel, g: AnimatedGLB, motion, out: Path, yaw: float, tracker: str, size: int, points: int,
-              elevation: float, fill: float, silhouette: bool, depth: str, fps: float, device: str, log=print):
+              elevation: float, fill: float, silhouette: bool, depth: str, fps: float, device: str, log=print,
+              corr_model=None):
     """One camera on ``motion``: its start frame, seeds, rendered video, tracks and outlines."""
     from .fit import View
 
     with torch.no_grad():
         rest = rig.pose_points(rig.vertex_basis(), *rig.zeros(1))[0].cpu().numpy()
-    cam = start_camera(rest, size, size, yaw_deg=yaw, elevation_deg=elevation, fill=fill)
+    from .video import angles
+
+    yaw_deg, elevation_deg = angles(yaw) if isinstance(yaw, (tuple, list)) else (yaw, elevation)
+    cam = start_camera(rest, size, size, yaw_deg=yaw_deg, elevation_deg=elevation_deg, fill=fill)
     rgb, mask, face, bary = render_start(rest, rig.faces, cam, g.uvs, g.texture)
     seeds = seed_points(mask, face, bary, points, rgb=rgb)
     write_start(out, rgb, cam, seeds, mask)
@@ -182,7 +186,7 @@ def make_view(rig: RigModel, g: AnimatedGLB, motion, out: Path, yaw: float, trac
     if tracker == "exact":
         tracks, visible = track.exact(rig, *motion, seeds, cam)
     else:
-        tracks, visible = track.cotracker(frames, seeds, device=device, log=log)
+        tracks, visible = track.track_with(tracker, frames, seeds, rig, cam, rgb, mask, device, corr_model, log)
     observed = None
     if depth == "truth":
         with torch.no_grad():
@@ -203,7 +207,8 @@ def make_view(rig: RigModel, g: AnimatedGLB, motion, out: Path, yaw: float, trac
 def run(glb: Path, anim: str, out: Path, tracker: str = "exact", fps: float = 24.0, seconds: float = 3.0,
         size: int = 512, points: int = 1500, device: str = "cpu", opts: FitOptions | None = None,
         yaw: float | list[float] = 35.0, elevation: float = 10.0, depth: str = "none", fill: float = 0.6,
-        follow: bool = False, silhouette: bool = True, separate: bool = False, log=print) -> dict:
+        follow: bool = False, silhouette: bool = True, separate: bool = False, corr_model=None,
+        init_model=None, log=print) -> dict:
     """Play ``anim`` of ``glb`` from rest, track it from each camera in ``yaw`` (degrees round from the
     front; several make a multi-view fit), fit it, and score the fit. With ``separate``, every camera after
     the first sees its own performance (:func:`performed_again`), as separately generated clips would, and
@@ -215,7 +220,9 @@ def run(glb: Path, anim: str, out: Path, tracker: str = "exact", fps: float = 24
     from .fit import fit_views
 
     opts = opts or FitOptions()
-    yaws = [float(y) for y in (yaw if isinstance(yaw, (list, tuple)) else [yaw])]
+    from .video import angles, label
+
+    yaws = list(yaw) if isinstance(yaw, (list, tuple)) else [float(yaw)]
     g = AnimatedGLB(glb)
     ai = g.animations.index(anim) if anim in g.animations else int(anim)
     rig = RigModel(g, device=device)
@@ -223,11 +230,11 @@ def run(glb: Path, anim: str, out: Path, tracker: str = "exact", fps: float = 24
     t0 = time.time()
     views = []
     for k, y in enumerate(yaws):
-        folder = out if len(yaws) == 1 else out / f"view{k + 1}_{y:g}"
+        folder = out if len(yaws) == 1 else out / f"view{k + 1}_{label(y).replace('@', 'up')}"
         folder.mkdir(parents=True, exist_ok=True)
         motion = performed_again(truth, k) if separate and k > 0 else truth
         views.append(make_view(rig, g, motion, folder, y, tracker, size, points, elevation, fill, silhouette, depth,
-                               fps, device, log))
+                               fps, device, log, corr_model))
     t_track = time.time() - t0
     if separate and len(views) > 1:
         from .align import align_views
@@ -235,7 +242,14 @@ def run(glb: Path, anim: str, out: Path, tracker: str = "exact", fps: float = 24
         views, _ = align_views(rig, views, opts, log=log)
 
     t0 = time.time()
-    result = fit_views(rig, views, opts, log=log)
+    start_motion = None
+    if init_model:
+        from ..learn import init as init_
+
+        start_motion = init_.predict(init_.load(init_model, device), rig, views)
+        predicted = per_joint_error(rig, start_motion, truth)
+        log(f"[bench] the initialiser alone: mean bone error {np.mean(list(predicted.values())):.2%} of size")
+    result = fit_views(rig, views, opts, log=log, start=start_motion)
     t_fit = time.time() - t0
     fitted = (result.rotation, result.translation)
     cam = views[0].cam
@@ -249,13 +263,14 @@ def run(glb: Path, anim: str, out: Path, tracker: str = "exact", fps: float = 24
         at_truth = {k: float(v) for k, v in objective.terms(*truth, still, np.arange(len(truth[0]))).items()}
     with torch.no_grad():
         rest = rig.pose_points(rig.vertex_basis(), *rig.zeros(1))[0].cpu().numpy()
-    side = start_camera(rest, size // 2, size // 2, yaw_deg=yaws[0] + 90.0, elevation_deg=5.0, fill=0.75)
+    side = start_camera(rest, size // 2, size // 2, yaw_deg=angles(yaws[0])[0] + 90.0, elevation_deg=5.0, fill=0.75)
     out.mkdir(parents=True, exist_ok=True)
     Image.fromarray(contact_sheet(rig, fitted, truth, side)).save(out / "compare_side.png")
     speed = {"fitted": float(result.travel[len(result.travel) // 4:].mean(0).norm() * fps),
              "planted": contact_speed(rig, *truth, fps), "hub": travel_speed(rig, g, ai)}
     worst = sorted(joints.items(), key=lambda kv: -kv[1])[:3]
-    report = {"glb": str(glb), "anim": g.animations[ai], "tracker": tracker, "yaws": yaws, "separate": separate,
+    report = {"glb": str(glb), "anim": g.animations[ai], "tracker": tracker, "yaws": [label(y) for y in yaws],
+              "separate": separate,
               "depth": depth,
               "fill": fill, "follow": follow, "silhouette": silhouette,
               "frames": len(truth[0]), "joints": rig.n_joints, "hub": rig.names[rig.hub],
@@ -265,7 +280,7 @@ def run(glb: Path, anim: str, out: Path, tracker: str = "exact", fps: float = 24
     (out / "bench.json").write_text(json.dumps(report, indent=2))
     f, r = scores["fit"], scores["rest"]
     log(f"[bench] {Path(glb).stem}/{g.animations[ai]} ({tracker}, {'separate clips' if separate else 'views'} at "
-        f"{', '.join(f'{y:g}' for y in yaws)}): "
+        f"{', '.join(label(y) for y in yaws)}): "
         f"vertex error {f['vertex_mean']:.2%} of size (across the first view {f['across_view']:.2%}, "
         f"along {f['along_view']:.2%}; standing still: {r['vertex_mean']:.2%}); worst bones "
         + ", ".join(f"{n} {e:.2%}" for n, e in worst)
@@ -274,11 +289,15 @@ def run(glb: Path, anim: str, out: Path, tracker: str = "exact", fps: float = 24
 
 
 def main(argv=None) -> None:
+    from .video import parse_views
+
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--glb", required=True, help="a skinned glTF with the animation")
     ap.add_argument("--anim", required=True, help="animation name or index")
     ap.add_argument("--out", required=True)
-    ap.add_argument("--tracker", choices=["exact", "cotracker"], default="exact")
+    ap.add_argument("--tracker", choices=["exact", "cotracker", "corr"], default="exact")
+    ap.add_argument("--corr-model", default=None, help="the correspondence model, for --tracker corr")
+    ap.add_argument("--init-model", default=None, help="start the fit from the motion initialiser's prediction")
     ap.add_argument("--seconds", type=float, default=3.0)
     ap.add_argument("--size", type=int, default=512)
     ap.add_argument("--points", type=int, default=1500)
@@ -287,7 +306,9 @@ def main(argv=None) -> None:
     ap.add_argument("--depth", choices=["none", "model", "truth"], default="none",
                     help="relative depth for the fit: none, Depth Anything on the rendered video, or the truth")
     ap.add_argument("--depth-weight", type=float, default=FitOptions.depth)
-    ap.add_argument("--yaw", default="35", help="camera angles, degrees round from the front: 35, or 35,-55")
+    ap.add_argument("--yaw", default="35",
+                    help="camera angles, degrees round from the front: 35, or 45,-45; yaw@elevation for a camera "
+                         "at its own height, e.g. 45,-45,0@70 adds one in front, 70 degrees up")
     ap.add_argument("--separate", action="store_true",
                     help="each camera after the first sees its own performance, as separate clips would")
     ap.add_argument("--elevation", type=float, default=10.0)
@@ -303,8 +324,9 @@ def main(argv=None) -> None:
     opts = FitOptions(iterations=a.iterations, economy=a.economy, ground=a.ground, slide=a.slide,
                       depth=a.depth_weight, silhouette=a.silhouette_weight)
     run(Path(a.glb), a.anim, Path(a.out), a.tracker, seconds=a.seconds, size=a.size, points=a.points,
-        device=a.device, opts=opts, yaw=[float(y) for y in a.yaw.split(",")], elevation=a.elevation,
-        depth=a.depth, fill=a.fill, follow=a.follow, silhouette=not a.no_silhouette, separate=a.separate)
+        device=a.device, opts=opts, yaw=list(parse_views(a.yaw)), elevation=a.elevation,
+        depth=a.depth, fill=a.fill, follow=a.follow, silhouette=not a.no_silhouette, separate=a.separate,
+        corr_model=a.corr_model, init_model=a.init_model)
 
 
 if __name__ == "__main__":

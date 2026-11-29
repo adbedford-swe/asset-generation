@@ -36,8 +36,9 @@ from .camera import render_start, seed_points, start_camera, write_start
 from .fit import FitOptions, View, fit_views
 from .rig import RigModel
 from .align import align_views
-from .silhouette import Silhouette, masks
-from .video import DEFAULT_RECIPE, DEFAULT_VIEWS, FPS, VideoSpec, generate, parse_views, read_audio, read_frames, video_prompt, write_audio
+from .silhouette import Silhouette, masks, overlap
+from .video import (DEFAULT_RECIPE, DEFAULT_VIEWS, FPS, VideoSpec, angles, generate, label, parse_views, read_audio,
+                    read_frames, video_prompt, write_audio)
 
 # Mean RGB difference over the character between a video's first frame and the start frame. Videos made from
 # the start frame by MiniMax-H3's first/last-frame mode measured 0.04 to 0.05 (compression); one from its
@@ -49,7 +50,7 @@ ONCE_SECONDS = 2.2      # 56 frames
 
 def view_folder(folder: Path, yaw: float, yaws) -> Path:
     """Where a camera's start frame, camera and seeds go: the folder itself for one camera."""
-    return Path(folder) if len(yaws) == 1 else Path(folder) / "views" / f"{yaw:g}"
+    return Path(folder) if len(yaws) == 1 else Path(folder) / "views" / label(yaw)
 
 
 def prepare_views(asset: Path, folder: Path, spec: VideoSpec, points: int = 1500, device: str = "cpu"):
@@ -62,7 +63,8 @@ def prepare_views(asset: Path, folder: Path, spec: VideoSpec, points: int = 1500
     yaws = spec.yaws()
     out = []
     for yaw in yaws:
-        cam = start_camera(rest, spec.width, spec.height, yaw_deg=yaw)
+        yaw_deg, elevation_deg = angles(yaw)
+        cam = start_camera(rest, spec.width, spec.height, yaw_deg=yaw_deg, elevation_deg=elevation_deg)
         rgb, mask, face, bary = render_start(rest, rig.faces, cam, g.uvs, g.texture)
         seeds = seed_points(mask, face, bary, points, rgb=rgb)
         where = view_folder(folder, yaw, yaws)
@@ -100,7 +102,7 @@ def panels_start(folder: Path, view_folders: list[Path], yaws) -> Path:
         edge = k * images[0].width
         pixels[:, edge - DIVIDER:edge + DIVIDER] = DIVIDER_GREY
     sheet = Image.fromarray(pixels)
-    path = Path(folder) / f"start_{'_'.join(f'{y:g}' for y in yaws)}.png"
+    path = Path(folder) / f"start_{'_'.join(label(y) for y in yaws)}.png"
     sheet.save(path)
     return path
 
@@ -116,12 +118,20 @@ def start_difference(frame: np.ndarray, folder: Path) -> float:
 
 def capture(asset: Path, prompt: str, folder: Path, spec: VideoSpec, subject: str | None = None, seed: int = 0,
             video: Path | list[Path] | None = None, device: str = "cuda", depth: bool = False,
-            opts: FitOptions | None = None, log=print) -> dict:
+            opts: FitOptions | None = None, tracker: str | None = None, corr_model=None, init_model=None,
+            log=print) -> dict:
     """Make (or take) a video for ``prompt`` and fit it onto ``asset``'s rig. Returns the clip's entry for
     clips.json: ``glb``, ``prompt``, ``loop``, ``loop_frames``, ``fps``, ``source``, ``events``,
     ``phases`` (one-shots) and ``sound`` when there is one.
 
-    With several cameras, ``video`` is the split-screen video ("panels") or one video per camera ("clips")."""
+    With several cameras, ``video`` is the split-screen video ("panels") or one video per camera ("clips").
+    ``tracker``: "cotracker" (default, or ASSETGEN_TRACKER) or "corr", the correspondence model at
+    ``corr_model`` (or ASSETGEN_CORR_MODEL)."""
+    import os
+
+    tracker = tracker or os.environ.get("ASSETGEN_TRACKER", "cotracker")
+    corr_model = corr_model or os.environ.get("ASSETGEN_CORR_MODEL")
+    init_model = init_model or os.environ.get("ASSETGEN_INIT_MODEL")
     from dataclasses import replace
 
     from . import track
@@ -135,7 +145,7 @@ def capture(asset: Path, prompt: str, folder: Path, spec: VideoSpec, subject: st
     g, rig, cams = prepare_views(asset, folder, spec, device=dev)
     w, h = spec.width, spec.height
     log(f"[capture] {text!r}: {len(yaws)} camera{'s' if len(yaws) > 1 else ''} at "
-        f"{', '.join(f'{y:g}' for y in yaws)} degrees, {w}x{h} each"
+        f"{', '.join(label(y) for y in yaws)} degrees, {w}x{h} each"
         + (", side by side in one video" if panels else ", a video each" if len(yaws) > 1 else ""))
 
     seconds = LOOP_SECONDS if loops else ONCE_SECONDS
@@ -157,7 +167,7 @@ def capture(asset: Path, prompt: str, folder: Path, spec: VideoSpec, subject: st
             for k, (_, _, where) in enumerate(cams):
                 start = where / "start.png"
                 videos.append(generate(video_prompt(text, subject), start, start, seconds, spec, seed + 1000 * k,
-                                       folder / f"{name}_{yaws[k]:g}.webm", log))
+                                       folder / f"{name}_{label(yaws[k])}.webm", log))
         if len(videos) != len(yaws):
             raise ValueError(f"{len(yaws)} cameras need {len(yaws)} videos, one each (got {len(videos)})")
         for v in videos:
@@ -170,7 +180,7 @@ def capture(asset: Path, prompt: str, folder: Path, spec: VideoSpec, subject: st
     ends_on_start = True
     for k, ((_, _, where), frames) in enumerate(zip(cams, view_frames)):
         first, last = start_difference(frames[0], where), start_difference(frames[-1], where)
-        which = f"camera {yaws[k]:g}'s {'panel' if panels else 'video'}" if len(yaws) > 1 else str(videos[0])
+        which = f"camera {label(yaws[k])}'s {'panel' if panels else 'video'}" if len(yaws) > 1 else str(videos[0])
         if first > START_MATCH:
             raise ValueError(
                 f"{which} does not start on the start frame (its first frame differs by {first:.2f} on the "
@@ -182,8 +192,16 @@ def capture(asset: Path, prompt: str, folder: Path, spec: VideoSpec, subject: st
             log(f"[capture] {which} does not end on the start frame (differs by {last:.2f}); its end is left free")
 
     views, saved = [], {}
-    for k, ((cam, seeds, _), frames) in enumerate(zip(cams, view_frames)):
-        tracks, visible = track.cotracker(frames, seeds, device=dev, log=log)
+    for k, ((cam, seeds, where), frames) in enumerate(zip(cams, view_frames)):
+        if tracker == "corr":
+            from PIL import Image
+
+            start_rgb = np.asarray(Image.open(where / "start.png").convert("RGB"), dtype=np.float32) / 255
+            start_mask = np.asarray(Image.open(where / "start_mask.png")) > 127
+        else:
+            start_rgb = start_mask = None
+        tracks, visible = track.track_with(tracker, frames, seeds, rig, cam, start_rgb, start_mask, dev, corr_model,
+                                           log)
         observed = None
         if depth:
             from . import depth as depth_
@@ -201,19 +219,28 @@ def capture(asset: Path, prompt: str, folder: Path, spec: VideoSpec, subject: st
         report["alignment"] = [[round(float(x), 2) for x in m] for m in maps[1:]]
 
     opts = opts or FitOptions(anchor_end=ends_on_start)
-    result = fit_views(rig, views, opts, log=log)
+    start_motion = None
+    if init_model:
+        from ..learn import init as init_
+
+        start_motion = init_.predict(init_.load(init_model, dev), rig, views)
+        log("[capture] starting the fit from the motion initialiser's prediction")
+    result = fit_views(rig, views, opts, log=log, start=start_motion)
     if len(views) > 1:
         misses = [v["residual_px"]["mean"] for v in result.report["views"]]
         if max(misses) > 3 * max(min(misses), 0.3):
             worst = int(np.argmax(misses))
-            log(f"[capture] camera {yaws[worst]:g} disagrees with the others (its tracks miss the fit by "
+            log(f"[capture] camera {label(yaws[worst])} disagrees with the others (its tracks miss the fit by "
                 f"{misses[worst]:.1f} px against {min(misses):.1f} px): its "
                 f"{'panel shows a different motion' if panels else 'clip is a different performance'}")
         for k, v in enumerate(result.report["views"]):
             if v.get("dropped_by_bone"):
-                log(f"[capture] camera {yaws[k]:g} was overruled on "
+                log(f"[capture] camera {label(yaws[k])} was overruled on "
                     + ", ".join(f"{b} ({share:.0%})" for b, share in list(v["dropped_by_bone"].items())[:4]))
     m = motion_.Motion(result.rotation, result.translation, result.travel)
+    report["outline"] = [overlap(rig, result.rotation, result.translation, v.cam, masks(f))
+                         for v, f in zip(views, view_frames)] if len(yaws) == 1 or panels else         [overlap(rig, result.rotation, result.translation, views[0].cam, masks(view_frames[0]))]
+    report["motion_stats"] = motion_.stats(rig, m, fps)
     np.savez(folder / f"{name}_motion.npz", rotation=m.rotation.cpu().numpy(), translation=m.translation.cpu().numpy(),
              travel=m.travel.cpu().numpy())
     frames = view_frames[0]
@@ -253,8 +280,48 @@ def capture(asset: Path, prompt: str, folder: Path, spec: VideoSpec, subject: st
     glb = clip_.write(asset, rig, m, fps, folder / f"{name}.glb", name=name,
                       extras={k: entry[k] for k in ("prompt", "loop", "fps", "source")})
     entry["glb"] = str(glb)
+    from ..learn.score import load_model, score
+
+    report["score"] = score({**report, "entry": entry}, load_model())
+    log(f"[capture] score {report['score']['score']:.2f}"
+        + (": " + "; ".join(report["score"]["reasons"]) if report["score"]["reasons"] else ""))
     (folder / f"{name}.json").write_text(json.dumps({**report, "entry": entry}, indent=2, default=float))
     return entry
+
+
+def capture_best(asset: Path, prompt: str, folder: Path, spec: VideoSpec, subject: str | None = None,
+                 seed: int = 0, video=None, log=print, **kwargs) -> dict:
+    """:func:`capture` ``spec.candidates`` times from different seeds, each under ``candidates/<seed>/``, and the
+    clip that scores best (:mod:`assetgen.learn.score`) copied into ``folder``. A given ``video`` is captured
+    once."""
+    import shutil
+
+    if spec.candidates <= 1 or video is not None:
+        return capture(asset, prompt, folder, spec, subject, seed, video=video, log=log, **kwargs)
+    text, _ = split_prompt(prompt)
+    name = clip_name(text)
+    tried = []
+    for k in range(spec.candidates):
+        where = Path(folder) / "candidates" / str(seed + k)
+        log(f"[capture] candidate {k + 1} of {spec.candidates} (seed {seed + k})")
+        try:
+            entry = capture(asset, prompt, where, spec, subject, seed + k, log=log, **kwargs)
+        except ValueError as e:  # a video that does not start on the start frame, say: try the next seed
+            log(f"[capture] candidate {k + 1} failed: {e}")
+            continue
+        value = json.loads((where / f"{name}.json").read_text())["score"]["score"]
+        tried.append((value, where, entry))
+    if not tried:
+        raise RuntimeError(f"none of {spec.candidates} candidates for {text!r} could be captured")
+    value, best, entry = max(tried, key=lambda t: t[0])
+    log(f"[capture] kept seed {best.name} (score {value:.2f}; the others "
+        + ", ".join(f"{v:.2f}" for v, w, _ in tried if w != best) + ")")
+    shutil.copytree(best, folder, dirs_exist_ok=True)
+    moved = json.loads(json.dumps(entry).replace(json.dumps(str(best))[1:-1], json.dumps(str(folder))[1:-1]))
+    record = json.loads((Path(folder) / f"{name}.json").read_text())
+    record["entry"], record["candidates"] = moved, [{"seed": int(w.name), "score": v} for v, w, _ in tried]
+    (Path(folder) / f"{name}.json").write_text(json.dumps(record, indent=2, default=float))
+    return moved
 
 
 def main(argv=None) -> None:
@@ -286,6 +353,13 @@ def main(argv=None) -> None:
                         f"{', '.join(f'{v:g}' for v in DEFAULT_VIEWS)}; see --views)")
     c.add_argument("--views", default=None, help="several cameras, degrees round from the character's front, e.g. 35,-55: every camera's tracks pull on one skeleton, so limbs swung towards one camera are seen side on by another")
     c.add_argument("--layout", choices=["panels", "clips"], default=None, help="several cameras: panels side by side in one video (one performance), or separate clips")
+    c.add_argument("--tracker", choices=["cotracker", "corr"], default=None,
+                   help="how points are followed: CoTracker3 (default), or the correspondence model (--corr_model)")
+    c.add_argument("--corr_model", default=None, help="the surface correspondence model (assetgen learn corr-train)")
+    c.add_argument("--init_model", default=None,
+                   help="start the fit from the motion initialiser's prediction (assetgen learn init-train)")
+    c.add_argument("--candidates", type=int, default=None,
+                   help="make this many videos from different seeds and keep the best-scoring clip")
     c.add_argument("--seed", type=int, default=42)
     c.add_argument("--device", default="cuda")
     c.add_argument("--depth", action="store_true",
@@ -304,9 +378,11 @@ def main(argv=None) -> None:
         return
     spec = VideoSpec.from_env(backend=a.video_backend, url=a.video_url, model=a.video_model,
                               command=a.video_command, steps=a.video_steps, width=w, height=h,
-                              view_yaw=a.view_yaw, views=parse_views(a.views) or None, layout=a.layout)
-    entry = capture(Path(a.asset), a.prompt, Path(a.out), spec, a.subject, a.seed,
-                    [Path(v) for v in a.video] if a.video else None, a.device, depth=a.depth)
+                              view_yaw=a.view_yaw, views=parse_views(a.views) or None, layout=a.layout,
+                              candidates=a.candidates)
+    entry = capture_best(Path(a.asset), a.prompt, Path(a.out), spec, a.subject, a.seed,
+                    [Path(v) for v in a.video] if a.video else None, a.device, depth=a.depth, tracker=a.tracker,
+                    corr_model=a.corr_model, init_model=a.init_model)
     print(json.dumps(entry, indent=2))
 
 
