@@ -314,8 +314,7 @@ pipeline itself can render or measure, take over parts of it (`assetgen learn ..
   assetgen's shim. `uv sync --extra train` adds the TensorBoard its trainer needs.
 
 ```bash
-uv run assetgen learn corr-train --characters chars/ --out models/corr.pt --steps 20000
-uv run assetgen learn init-train --characters chars/ --out models/init.pt --steps 20000
+bash bench/rig.sh                   # train both models on bench/characters, then measure them (bench/README.md)
 uv run assetgen learn harvest --characters outputs/ --prompts motions.txt --out harvest --candidates 2
 bash harvest/finetune.sh
 ```
