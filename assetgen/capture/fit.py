@@ -17,6 +17,9 @@ track says it is (a robust loss, over visible points), plus:
 
 The start frame is the render the tracks were seeded on, so it is pinned to the rest pose; so is the
 last when the video was asked to end on that render too.
+
+With several views (:func:`fit_views`), every camera's tracks pull on one skeleton. What one camera cannot
+see, a limb swung towards or away from it, another camera at a different angle sees across its picture.
 """
 from __future__ import annotations
 
@@ -90,25 +93,45 @@ def ground_vertices(rig, count: int, seed: int = 0) -> np.ndarray:
     return np.concatenate([low, spread])
 
 
-class Objective:
-    """The fit's loss, by term, for a pose sequence at some of the clip's frames."""
+@dataclass
+class View:
+    """One camera's evidence: where it stands, the points seeded on its start frame, their tracks and how
+    sure the tracker was of each, and optionally the frames' relative depth and outlines. Views of one
+    performance share the skeleton; their tracks run on one timeline."""
+    cam: object
+    seeds: Seeds
+    tracks: np.ndarray                  # (T, N, 2)
+    visible: np.ndarray                 # (T, N) 0/1, or the tracker's certainty
+    depth: np.ndarray | None = None     # (T, N) relative inverse depth at the tracks
+    silhouette: object = None           # assetgen.capture.silhouette.Silhouette
+    weight: float = 1.0                 # the view's say against the others
 
-    def __init__(self, rig, seeds: Seeds, tracks: np.ndarray, visible: np.ndarray, cam, opts: FitOptions,
-                 depth: np.ndarray | None = None, silhouette=None):
+
+class _ViewTerms:
+    def __init__(self, rig, view: View, opts: FitOptions):
         dev, dt = rig.device, rig.dtype
-        self.rig, self.cam, self.opts = rig, cam, opts
-        self.T = len(tracks)
-        self.basis = rig.point_basis(seeds.faces, seeds.bary)
-        self.ground_basis = rig.vertex_basis(ground_vertices(rig, opts.ground_points))
-        self.target = torch.as_tensor(tracks, dtype=dt, device=dev)
-        self.trust = torch.as_tensor(seeds.weights(), dtype=dt, device=dev)
-        self.weight = torch.as_tensor(visible, dtype=dt, device=dev) * self.trust[None]
-        self.observed = torch.as_tensor(depth, dtype=dt, device=dev) if depth is not None else None
-        self.silhouette = silhouette
-        if silhouette is not None:
+        self.view = view
+        self.basis = rig.point_basis(view.seeds.faces, view.seeds.bary)
+        self.target = torch.as_tensor(view.tracks, dtype=dt, device=dev)
+        self.trust = torch.as_tensor(view.seeds.weights(), dtype=dt, device=dev)
+        self.weight = torch.as_tensor(view.visible, dtype=dt, device=dev) * self.trust[None]
+        self.observed = torch.as_tensor(view.depth, dtype=dt, device=dev) if view.depth is not None else None
+        if view.silhouette is not None:
             rng = np.random.default_rng(1)
             n = len(rig.vertices)
             self.outline_basis = rig.vertex_basis(rng.choice(n, min(n, opts.silhouette_points), replace=False))
+
+
+class Objective:
+    """The fit's loss, by term, for a pose sequence at some of the clip's frames, over every view."""
+
+    def __init__(self, rig, views: list[View], opts: FitOptions):
+        self.rig, self.opts = rig, opts
+        self.T = len(views[0].tracks)
+        if any(len(v.tracks) != self.T for v in views):
+            raise ValueError("every view's tracks must run on one timeline")
+        self.views = [_ViewTerms(rig, v, opts) for v in views]
+        self.ground_basis = rig.vertex_basis(ground_vertices(rig, opts.ground_points))
         self.scale = rig.size
         with torch.no_grad():
             self.floor = float(rig.pose_points(self.ground_basis, *rig.zeros(1))[0, :, 1].min())
@@ -119,24 +142,35 @@ class Objective:
         o, rig, scale = self.opts, self.rig, self.scale
         stride = float(np.diff(frames).mean()) if len(frames) > 1 else 1.0
         gaps = torch.as_tensor(np.diff(frames), dtype=r.dtype, device=r.device)[:, None]
-        tgt, w = self.target[frames], self.weight[frames]
-        xy, z = project(rig.pose_points(self.basis, r, t), self.cam)
-        d = (xy - tgt).norm(dim=-1)
-        robust = torch.where(d < o.huber, 0.5 * d * d / o.huber, d - 0.5 * o.huber)
-        out = {"tracks": (robust * w).sum() / w.sum().clamp_min(1)}
+        tracks, total = 0.0, 0.0
+        depth_terms, outline_terms = [], []
+        for vt in self.views:
+            share = vt.view.weight
+            tgt, w = vt.target[frames], vt.weight[frames]
+            xy, z = project(rig.pose_points(vt.basis, r, t), vt.view.cam)
+            d = (xy - tgt).norm(dim=-1)
+            robust = torch.where(d < o.huber, 0.5 * d * d / o.huber, d - 0.5 * o.huber)
+            tracks = tracks + share * (robust * w).sum()
+            total = total + share * w.sum()
+            if vt.observed is not None and o.depth > 0:
+                from .depth import affine_residual
+
+                depth_terms.append(share * affine_residual(1 / z.clamp_min(1e-6), vt.observed[frames], w).mean())
+            if vt.view.silhouette is not None and o.silhouette > 0:
+                outline_xy, _ = project(rig.pose_points(vt.outline_basis, r, t), vt.view.cam)
+                outside, uncovered = vt.view.silhouette.distances(outline_xy, frames)
+                outline_terms.append(share * (outside + uncovered))
+        shares = sum(vt.view.weight for vt in self.views)
+        out = {"tracks": tracks / torch.as_tensor(total).clamp_min(1)}
         # Smoothness is per frame of the clip: a stride of s between fitted frames scales acceleration by s^2.
         out["smooth"] = o.smooth * (_accel(r) / stride ** 2).pow(2).sum(-1).mean()
         out["smooth_path"] = o.smooth_path * ((_accel(t / scale) / stride ** 2).pow(2).sum(-1).mean()
                                               + (_accel(trav / scale) / stride).pow(2).sum(-1).mean())
         out["economy"] = o.economy * r.pow(2).sum(-1).mean()
-        if self.observed is not None and o.depth > 0:
-            from .depth import affine_residual
-
-            out["depth"] = o.depth * affine_residual(1 / z.clamp_min(1e-6), self.observed[frames], w).mean()
-        if self.silhouette is not None and o.silhouette > 0:
-            outline_xy, _ = project(rig.pose_points(self.outline_basis, r, t), self.cam)
-            outside, uncovered = self.silhouette.distances(outline_xy, frames)
-            out["silhouette"] = o.silhouette * (outside + uncovered)
+        if depth_terms:
+            out["depth"] = o.depth * sum(depth_terms) / shares
+        if outline_terms:
+            out["silhouette"] = o.silhouette * sum(outline_terms) / shares
         g = rig.pose_points(self.ground_basis, r, t)
         height = g[..., 1] - self.floor
         out["ground"] = o.ground * (torch.relu(-height) / scale).pow(2).sum(-1).mean()
@@ -195,15 +229,29 @@ def _solve(objective: "Objective", rotation, translation, travel, frames: np.nda
 
 def fit(rig, seeds: Seeds, tracks: np.ndarray, visible: np.ndarray, cam, opts: FitOptions | None = None,
         depth: np.ndarray | None = None, silhouette=None, log=print) -> Fit:
-    """``depth``: optional relative inverse depth (T, N) at the tracks (:mod:`assetgen.capture.depth`);
-    ``silhouette``: optional outlines of the frames (:class:`assetgen.capture.silhouette.Silhouette`).
+    """One camera's tracks: see :func:`fit_views`. ``depth``: optional relative inverse depth (T, N) at the
+    tracks (:mod:`assetgen.capture.depth`); ``silhouette``: optional outlines of the frames
+    (:class:`assetgen.capture.silhouette.Silhouette`)."""
+    return fit_views(rig, [View(cam, seeds, tracks, visible, depth, silhouette)], opts, log)
 
-    Fitted coarse to fine in time. Then, with ``opts.reject``, the tracks are checked against the fit: a
-    skeleton moves rigidly, so a point a tracker lost (it slid onto the background, or onto another limb)
+
+def misses(rig, vt: _ViewTerms, rotation, translation) -> np.ndarray:
+    """How far (pixels) each of a view's tracked points is from where the fitted motion puts it, (T, N)."""
+    with torch.no_grad():
+        xy, _ = project(rig.pose_points(vt.basis, rotation, translation), vt.view.cam)
+        return (xy - vt.target).norm(dim=-1).cpu().numpy()
+
+
+def fit_views(rig, views: list[View], opts: FitOptions | None = None, log=print) -> Fit:
+    """One skeleton's motion fitted to every view's tracks at once.
+
+    Fitted coarse to fine in time. Then, with ``opts.reject``, each view's tracks are checked against the fit:
+    a skeleton moves rigidly, so a point a tracker lost (it slid onto the background, or onto another limb)
     lands far from its track. Those observations, and tracks that are mostly that, are dropped and the clip
-    is fitted again from where it got to."""
+    is fitted again from where it got to. With several views, observations the other views contradict are
+    dropped the same way."""
     opts = opts or FitOptions()
-    objective = Objective(rig, seeds, tracks, visible, cam, opts, depth, silhouette)
+    objective = Objective(rig, views, opts)
     T = objective.T
     rotation, translation = rig.zeros(T)
     travel = torch.zeros(T, 2, dtype=rig.dtype, device=rig.device)
@@ -215,35 +263,63 @@ def fit(rig, seeds: Seeds, tracks: np.ndarray, visible: np.ndarray, cam, opts: F
                                                opts.iterations if last else opts.iterations // 2,
                                                opts.refine if last else 0)
 
-    seen = np.asarray(visible, dtype=np.float64)      # 0/1, or a tracker's certainty
-    vis = seen > 0.5
-    kept = vis.copy()
-    if opts.reject > 0 and vis.any():
-        with torch.no_grad():
-            xy, _ = project(rig.pose_points(objective.basis, rotation, translation), cam)
-            d = (xy - objective.target).norm(dim=-1).cpu().numpy()
-        limit = max(opts.reject_px, opts.reject * float(np.median(d[vis])))
-        near = d < limit
-        lost = np.array([np.median(d[:, n][vis[:, n]]) > limit if vis[:, n].any() else False
-                         for n in range(d.shape[1])])
-        near[:, lost] = False
-        kept = vis & near
-        if kept.sum() < vis.sum():
-            log(f"[capture] dropped {1 - kept.sum() / vis.sum():.1%} of the tracked points as lost "
-                f"(off the fit by over {limit:.1f} px; {int(lost.sum())} whole tracks)")
-            weight = torch.as_tensor(seen * near, dtype=rig.dtype, device=rig.device)
-            objective.weight = weight * objective.trust[None]
-            rotation, translation, travel = _solve(objective, rotation, translation, travel, np.arange(T), opts,
-                                                   opts.iterations // 2, opts.refine)
+    kept_all, vis_all, dropped = [], [], False
+    for vi, vt in enumerate(objective.views):
+        seen = np.asarray(vt.view.visible, dtype=np.float64)      # 0/1, or a tracker's certainty
+        vis = seen > 0.5
+        kept = vis.copy()
+        if opts.reject > 0 and vis.any():
+            d = misses(rig, vt, rotation, translation)
+            limit = max(opts.reject_px, opts.reject * float(np.median(d[vis])))
+            near = d < limit
+            lost = np.array([np.median(d[:, n][vis[:, n]]) > limit if vis[:, n].any() else False
+                             for n in range(d.shape[1])])
+            near[:, lost] = False
+            kept = vis & near
+            if kept.sum() < vis.sum():
+                where = f" in view {vi + 1}" if len(views) > 1 else ""
+                log(f"[capture] dropped {1 - kept.sum() / vis.sum():.1%} of the tracked points{where} as lost "
+                    f"(off the fit by over {limit:.1f} px; {int(lost.sum())} whole tracks)")
+                vt.weight = torch.as_tensor(seen * near, dtype=rig.dtype, device=rig.device) * vt.trust[None]
+                dropped = True
+        kept_all.append(kept)
+        vis_all.append(vis)
+    if dropped:
+        rotation, translation, travel = _solve(objective, rotation, translation, travel, np.arange(T), opts,
+                                               opts.iterations // 2, opts.refine)
 
     with torch.no_grad():
-        xy, _ = project(rig.pose_points(objective.basis, rotation, translation), cam)
-        d = (xy - objective.target).norm(dim=-1).cpu().numpy()
         final = {k: float(v) for k, v in objective.terms(rotation, translation, travel, np.arange(T)).items()}
-    residual = np.array([d[t][kept[t]].mean() if kept[t].any() else np.nan for t in range(T)])
-    report = {"frames": T, "points": int(len(seeds.pixels)), "loss": final,
-              "kept_share": float(kept.sum() / max(1, vis.sum())),
+    per_view, residuals = [], []
+    for vt, kept, vis in zip(objective.views, kept_all, vis_all):
+        d = misses(rig, vt, rotation, translation)
+        residual = np.array([d[t][kept[t]].mean() if kept[t].any() else np.nan for t in range(T)])
+        residuals.append(residual)
+        entry = {"kept_share": float(kept.sum() / max(1, vis.sum())),
+                 "residual_px": {"mean": float(np.nanmean(residual)), "max": float(np.nanmax(residual)),
+                                 "p90_points": float(np.percentile(d[kept], 90)) if kept.any() else None}}
+        if len(views) > 1:
+            # Which bones this view was overruled on: the share of its observations of each bone's points that
+            # the other views contradicted (or the tracker lost), where it had any.
+            seeds = vt.view.seeds
+            corner = rig.faces[seeds.faces][np.arange(len(seeds.faces)), seeds.bary.argmax(1)]
+            owner = rig.vertex_joints[corner, rig.vertex_weights[corner].argmax(1)]
+            dropped = {}
+            for j in np.unique(owner):
+                seen_j = vis[:, owner == j]
+                if seen_j.sum() >= 20:
+                    share = 1 - kept[:, owner == j].sum() / seen_j.sum()
+                    if share >= 0.05:
+                        dropped[rig.names[j]] = round(float(share), 3)
+            entry["dropped_by_bone"] = dict(sorted(dropped.items(), key=lambda kv: -kv[1]))
+        per_view.append(entry)
+    residual = np.nanmean(np.stack(residuals), axis=0)
+    report = {"frames": T, "points": int(sum(len(v.seeds.pixels) for v in views)), "loss": final,
+              "kept_share": float(sum(k.sum() for k in kept_all) / max(1, sum(v.sum() for v in vis_all))),
               "residual_px": {"mean": float(np.nanmean(residual)), "max": float(np.nanmax(residual)),
-                              "p90_points": float(np.percentile(d[kept], 90)) if kept.any() else None}}
-    log(f"[capture] fitted {T} frames: kept tracks missed by {report['residual_px']['mean']:.2f} px on average")
+                              "p90_points": max((p["residual_px"]["p90_points"] or 0) for p in per_view)}}
+    if len(views) > 1:
+        report["views"] = per_view
+    many = f" from {len(views)} views" if len(views) > 1 else ""
+    log(f"[capture] fitted {T} frames{many}: kept tracks missed by {report['residual_px']['mean']:.2f} px on average")
     return Fit(rotation, translation, travel, residual, report)

@@ -26,7 +26,7 @@ import torch
 from ..gltf_anim import AnimatedGLB
 from . import track
 from .camera import project, render_start, seed_points, start_camera, write_start
-from .fit import FitOptions, Objective, fit
+from .fit import FitOptions, Objective
 from .rig import RigModel, from_animation
 
 
@@ -131,84 +131,145 @@ def contact_sheet(rig: RigModel, fitted, truth, cam_side, frames: int = 6, size:
     return (np.concatenate(rows, 0) * 255).round().astype(np.uint8)
 
 
-def run(glb: Path, anim: str, out: Path, tracker: str = "exact", fps: float = 24.0, seconds: float = 3.0,
-        size: int = 512, points: int = 1500, device: str = "cpu", opts: FitOptions | None = None,
-        yaw: float = 35.0, elevation: float = 10.0, depth: str = "none", fill: float = 0.6, follow: bool = False,
-        silhouette: bool = True, log=print) -> dict:
-    """Play ``anim`` of ``glb`` from rest, track it, fit it, and score the fit; writes ``out/bench.json`` and a
-    side-on comparison, ``out/compare_side.png``. ``depth``: none, model (Depth Anything on the rendered
-    video) or truth (the exact relative depth, what a perfect depth estimate would give)."""
-    from PIL import Image
+def performed_again(motion, k: int, timing: float = 0.25, amplitude: float = 0.15):
+    """Another performance of ``motion``, as a separately generated clip would be: retimed (frame t of it is
+    frame ``t + a sin(2 pi t / T)`` of the original, a = ``timing`` x T / 2 pi) and each joint's rotation
+    scaled by up to +/- ``amplitude``. The rest pose at either end stays. ``k`` seeds the variation."""
+    rot, tr = motion
+    T = len(rot)
+    rng = np.random.default_rng(100 + k)
+    t = np.arange(T, dtype=np.float64)
+    phase = rng.uniform(0, 2 * np.pi)
+    where = t + timing * T / (2 * np.pi) * (np.sin(2 * np.pi * t / (T - 1) + phase) - np.sin(phase)
+                                           - t / (T - 1) * (np.sin(2 * np.pi + phase) - np.sin(phase)))
+    where = np.clip(np.maximum.accumulate(where), 0, T - 1)
+    from .align import resample
 
-    opts = opts or FitOptions()
-    g = AnimatedGLB(glb)
-    ai = g.animations.index(anim) if anim in g.animations else int(anim)
-    rig = RigModel(g, device=device)
-    truth = played_from_rest(rig, g, ai, fps, seconds, follow=follow)
+    scale = torch.as_tensor(1 + rng.uniform(-amplitude, amplitude, rot.shape[1]), dtype=rot.dtype)
+    rot_k = torch.as_tensor(resample(rot.cpu().double().numpy(), where), dtype=rot.dtype) * scale[None, :, None]
+    tr_k = torch.as_tensor(resample(tr.cpu().double().numpy(), where), dtype=tr.dtype)
+    return rot_k, tr_k
+
+
+def per_joint_error(rig: RigModel, fitted, truth) -> dict:
+    """Mean vertex error (share of the asset's size) of the vertices each joint carries most, by joint name."""
+    B = rig.vertex_basis()
+    with torch.no_grad():
+        P = rig.pose_points(B, *fitted).cpu().numpy()
+        G = rig.pose_points(B, *truth).cpu().numpy()
+    e = np.linalg.norm(P - G, axis=-1).mean(0) / rig.size
+    owner = rig.vertex_joints[np.arange(len(rig.vertex_joints)), rig.vertex_weights.argmax(1)]
+    return {rig.names[j]: float(e[owner == j].mean()) for j in np.unique(owner)}
+
+
+def make_view(rig: RigModel, g: AnimatedGLB, motion, out: Path, yaw: float, tracker: str, size: int, points: int,
+              elevation: float, fill: float, silhouette: bool, depth: str, fps: float, device: str, log=print):
+    """One camera on ``motion``: its start frame, seeds, rendered video, tracks and outlines."""
+    from .fit import View
+
     with torch.no_grad():
         rest = rig.pose_points(rig.vertex_basis(), *rig.zeros(1))[0].cpu().numpy()
     cam = start_camera(rest, size, size, yaw_deg=yaw, elevation_deg=elevation, fill=fill)
     rgb, mask, face, bary = render_start(rest, rig.faces, cam, g.uvs, g.texture)
     seeds = seed_points(mask, face, bary, points, rgb=rgb)
     write_start(out, rgb, cam, seeds, mask)
-
-    t0 = time.time()
     frames = None
     if tracker != "exact" or depth == "model" or silhouette:
         import imageio.v3 as iio
 
-        frames = render_video(rig, *truth, cam, g.uvs, g.texture)
+        frames = render_video(rig, *motion, cam, g.uvs, g.texture)
         iio.imwrite(out / "video.mp4", frames, fps=fps)
     if tracker == "exact":
-        tracks, visible = track.exact(rig, *truth, seeds, cam)
+        tracks, visible = track.exact(rig, *motion, seeds, cam)
     else:
         tracks, visible = track.cotracker(frames, seeds, device=device, log=log)
-    t_track = time.time() - t0
     observed = None
     if depth == "truth":
         with torch.no_grad():
-            _, z = project(rig.pose_points(rig.point_basis(seeds.faces, seeds.bary), *truth), cam)
+            _, z = project(rig.pose_points(rig.point_basis(seeds.faces, seeds.bary), *motion), cam)
         observed = (1 / z).cpu().numpy()
     elif depth == "model":
         from . import depth as depth_model
 
         observed = depth_model.sample(depth_model.estimate(frames, device=device, log=log), tracks)
-
-    t0 = time.time()
     outline = None
     if silhouette:
         from .silhouette import Silhouette, masks
 
         outline = Silhouette(masks(frames), device=rig.device, dtype=rig.dtype)
-    result = fit(rig, seeds, tracks, visible, cam, opts, depth=observed, silhouette=outline, log=log)
+    return View(cam, seeds, tracks, visible, observed, outline)
+
+
+def run(glb: Path, anim: str, out: Path, tracker: str = "exact", fps: float = 24.0, seconds: float = 3.0,
+        size: int = 512, points: int = 1500, device: str = "cpu", opts: FitOptions | None = None,
+        yaw: float | list[float] = 35.0, elevation: float = 10.0, depth: str = "none", fill: float = 0.6,
+        follow: bool = False, silhouette: bool = True, separate: bool = False, log=print) -> dict:
+    """Play ``anim`` of ``glb`` from rest, track it from each camera in ``yaw`` (degrees round from the
+    front; several make a multi-view fit), fit it, and score the fit. With ``separate``, every camera after
+    the first sees its own performance (:func:`performed_again`), as separately generated clips would, and
+    the clips are lined up in time (:mod:`assetgen.capture.align`) before the fit; writes ``out/bench.json`` and a
+    side-on comparison, ``out/compare_side.png``. ``depth``: none, model (Depth Anything on the rendered
+    video) or truth (the exact relative depth, what a perfect depth estimate would give)."""
+    from PIL import Image
+
+    from .fit import fit_views
+
+    opts = opts or FitOptions()
+    yaws = [float(y) for y in (yaw if isinstance(yaw, (list, tuple)) else [yaw])]
+    g = AnimatedGLB(glb)
+    ai = g.animations.index(anim) if anim in g.animations else int(anim)
+    rig = RigModel(g, device=device)
+    truth = played_from_rest(rig, g, ai, fps, seconds, follow=follow)
+    t0 = time.time()
+    views = []
+    for k, y in enumerate(yaws):
+        folder = out if len(yaws) == 1 else out / f"view{k + 1}_{y:g}"
+        folder.mkdir(parents=True, exist_ok=True)
+        motion = performed_again(truth, k) if separate and k > 0 else truth
+        views.append(make_view(rig, g, motion, folder, y, tracker, size, points, elevation, fill, silhouette, depth,
+                               fps, device, log))
+    t_track = time.time() - t0
+    if separate and len(views) > 1:
+        from .align import align_views
+
+        views, _ = align_views(rig, views, opts, log=log)
+
+    t0 = time.time()
+    result = fit_views(rig, views, opts, log=log)
     t_fit = time.time() - t0
     fitted = (result.rotation, result.translation)
+    cam = views[0].cam
     scores = score(rig, fitted, truth, cam)
+    joints = per_joint_error(rig, fitted, truth)
     # The objective at the truth: lower than at the fit means the optimiser stopped short of it; higher
     # means the objective itself prefers the fit, so better terms, not more iterations, are needed.
-    objective = Objective(rig, seeds, tracks, visible, cam, opts, observed, outline)
+    objective = Objective(rig, views, opts)
     with torch.no_grad():
-        still = torch.zeros(len(tracks), 2, dtype=truth[1].dtype)
-        at_truth = {k: float(v) for k, v in objective.terms(*truth, still, np.arange(len(tracks))).items()}
-    side = start_camera(rest, size // 2, size // 2, yaw_deg=yaw + 90.0, elevation_deg=5.0, fill=0.75)
+        still = torch.zeros(len(truth[0]), 2, dtype=truth[1].dtype)
+        at_truth = {k: float(v) for k, v in objective.terms(*truth, still, np.arange(len(truth[0]))).items()}
+    with torch.no_grad():
+        rest = rig.pose_points(rig.vertex_basis(), *rig.zeros(1))[0].cpu().numpy()
+    side = start_camera(rest, size // 2, size // 2, yaw_deg=yaws[0] + 90.0, elevation_deg=5.0, fill=0.75)
+    out.mkdir(parents=True, exist_ok=True)
     Image.fromarray(contact_sheet(rig, fitted, truth, side)).save(out / "compare_side.png")
     speed = {"fitted": float(result.travel[len(result.travel) // 4:].mean(0).norm() * fps),
              "planted": contact_speed(rig, *truth, fps), "hub": travel_speed(rig, g, ai)}
-    report = {"glb": str(glb), "anim": g.animations[ai], "tracker": tracker, "depth": depth, "fill": fill,
-              "follow": follow, "silhouette": silhouette,
-              "frames": len(tracks), "joints": rig.n_joints, "hub": rig.names[rig.hub],
-              "visible_share": float(np.mean(visible)), "speed": speed,
+    worst = sorted(joints.items(), key=lambda kv: -kv[1])[:3]
+    report = {"glb": str(glb), "anim": g.animations[ai], "tracker": tracker, "yaws": yaws, "separate": separate,
+              "depth": depth,
+              "fill": fill, "follow": follow, "silhouette": silhouette,
+              "frames": len(truth[0]), "joints": rig.n_joints, "hub": rig.names[rig.hub],
+              "visible_share": float(np.mean([np.mean(v.visible) for v in views])), "speed": speed,
               "seconds": {"track": round(t_track, 1), "fit": round(t_fit, 1)}, **result.report,
-              "loss_at_truth": at_truth, "error": scores}
+              "loss_at_truth": at_truth, "error": scores, "error_by_joint": joints}
     (out / "bench.json").write_text(json.dumps(report, indent=2))
     f, r = scores["fit"], scores["rest"]
-    log(f"[bench] {Path(glb).stem}/{g.animations[ai]} ({tracker}, depth {depth}, "
-        f"{'silhouette' if silhouette else 'no silhouette'}): "
-        f"vertex error {f['vertex_mean']:.2%} of size (across view {f['across_view']:.2%}, "
-        f"along {f['along_view']:.2%}; standing still: {r['vertex_mean']:.2%}); "
-        f"travel {speed['fitted']:.3g}/s (feet slide at {speed['planted'] or 0:.3g}/s, "
-        f"hub moves at {speed['hub']:.3g}/s); fit {t_fit:.0f}s; "
-        f"loss at the fit {sum(result.report['loss'].values()):.4f}, at the truth {sum(at_truth.values()):.4f}")
+    log(f"[bench] {Path(glb).stem}/{g.animations[ai]} ({tracker}, {'separate clips' if separate else 'views'} at "
+        f"{', '.join(f'{y:g}' for y in yaws)}): "
+        f"vertex error {f['vertex_mean']:.2%} of size (across the first view {f['across_view']:.2%}, "
+        f"along {f['along_view']:.2%}; standing still: {r['vertex_mean']:.2%}); worst bones "
+        + ", ".join(f"{n} {e:.2%}" for n, e in worst)
+        + f"; travel {speed['fitted']:.3g}/s (feet slide at {speed['planted'] or 0:.3g}/s); fit {t_fit:.0f}s")
     return report
 
 
@@ -226,7 +287,9 @@ def main(argv=None) -> None:
     ap.add_argument("--depth", choices=["none", "model", "truth"], default="none",
                     help="relative depth for the fit: none, Depth Anything on the rendered video, or the truth")
     ap.add_argument("--depth-weight", type=float, default=FitOptions.depth)
-    ap.add_argument("--yaw", type=float, default=35.0)
+    ap.add_argument("--yaw", default="35", help="camera angles, degrees round from the front: 35, or 35,-55")
+    ap.add_argument("--separate", action="store_true",
+                    help="each camera after the first sees its own performance, as separate clips would")
     ap.add_argument("--elevation", type=float, default=10.0)
     ap.add_argument("--fill", type=float, default=0.6, help="share of the frame the character spans")
     ap.add_argument("--no-silhouette", action="store_true", help="fit without the frames' outlines")
@@ -237,10 +300,11 @@ def main(argv=None) -> None:
     ap.add_argument("--ground", type=float, default=FitOptions.ground)
     ap.add_argument("--slide", type=float, default=FitOptions.slide)
     a = ap.parse_args(argv)
+    opts = FitOptions(iterations=a.iterations, economy=a.economy, ground=a.ground, slide=a.slide,
+                      depth=a.depth_weight, silhouette=a.silhouette_weight)
     run(Path(a.glb), a.anim, Path(a.out), a.tracker, seconds=a.seconds, size=a.size, points=a.points,
-        device=a.device, opts=FitOptions(iterations=a.iterations, economy=a.economy, ground=a.ground, slide=a.slide,
-                                         depth=a.depth_weight, silhouette=a.silhouette_weight), yaw=a.yaw, elevation=a.elevation, depth=a.depth,
-        fill=a.fill, follow=a.follow, silhouette=not a.no_silhouette)
+        device=a.device, opts=opts, yaw=[float(y) for y in a.yaw.split(",")], elevation=a.elevation,
+        depth=a.depth, fill=a.fill, follow=a.follow, silhouette=not a.no_silhouette, separate=a.separate)
 
 
 if __name__ == "__main__":

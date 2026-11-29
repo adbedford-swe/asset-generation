@@ -62,3 +62,11 @@ class Silhouette:
         valid = self.valid[frames]
         uncovered = (nearest * valid).sum() / valid.sum().clamp_min(1)
         return outside.mean(), uncovered
+
+    def frames(self, index: np.ndarray) -> "Silhouette":
+        """The outlines of these frames, in this order (a clip's frames on another clip's timeline)."""
+        index = np.asarray(index, dtype=np.int64)
+        out = object.__new__(Silhouette)
+        out.size, out.outside = self.size, self.outside[index]
+        out.points, out.valid = self.points[index], self.valid[index]
+        return out

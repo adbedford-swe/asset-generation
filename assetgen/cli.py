@@ -94,6 +94,9 @@ def _add_run_options(ap: argparse.ArgumentParser) -> None:
     ap.add_argument("--video-steps", type=int, default=None)
     ap.add_argument("--video-view-yaw", type=float, default=None,
                     help="[video] prompts: where the camera stands, degrees round from the character's front")
+    ap.add_argument("--video-views", default=None, help="[video] prompts: several cameras, degrees round from the character's front, e.g. 35,-55: every camera's tracks pull on one skeleton, so limbs swung towards one camera are seen side on by another")
+    ap.add_argument("--video-layout", choices=["panels", "clips"], default=None,
+                    help="[video] prompts: several cameras: panels side by side in one video (one performance), or separate clips")
     ap.add_argument("--video-depth", action="store_true",
                     help="[video] prompts: also fit to Depth Anything's relative depth (made the benchmark worse)")
     ap.add_argument("--from", dest="start", choices=STAGES, default=None, help="first stage to run")
@@ -126,7 +129,8 @@ def _options(a, out: Path, image: Path | None, ply: Path | None, reference: Path
     for flag, value in (("--video_backend", a.video_backend), ("--video_url", a.video_url),
                         ("--video_model", a.video_model), ("--video_command", a.video_command),
                         ("--video_size", a.video_size), ("--video_steps", a.video_steps),
-                        ("--video_view_yaw", a.video_view_yaw)):
+                        ("--video_view_yaw", a.video_view_yaw), ("--video_views", a.video_views),
+                        ("--video_layout", a.video_layout)):
         if value is not None:
             video_args += [flag, str(value)]
     if a.video_depth:

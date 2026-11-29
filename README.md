@@ -220,6 +220,26 @@ Godot emits them as `footstep(joint)`, `impact(clip)` and `clip_event(...)` sign
 AudioSource. Both have `phase_of`/`PhaseOf` for a one-shot's phase at a time, which is where hit boxes and
 damage go.
 
+**Several cameras.** One camera cannot see depth. An arm reaching towards it barely moves in its picture,
+and with the hand hiding the forearm it can look attached at the shoulder; the legs survive because a foot on
+the ground pins its depth, but nothing pins an arm. A second camera at a different angle sees that reach
+across its picture. With `--video-views 0,90` (degrees round from the character's front), every camera gets
+a start frame of its own and every camera's tracks pull on one skeleton:
+
+- `--video-layout panels` (the default for several cameras): the start frames side by side make one start
+  frame, and H3 makes one split-screen video of them (`start_0_90.png`, 1280x640 for two 640 px views). One
+  generation, so one performance seen from both angles at once. Each panel is tracked on its own.
+- `--video-layout clips`: a separate video per camera. Separate generations are separate performances, so
+  each clip is first fitted on its own and lined up with the first by dynamic time warping on how high
+  each joint is, frame by frame: a camera about level with the character sees heights across its picture,
+  so they are about as reliable from any angle.
+
+Where the cameras disagree (a panel that drew the arm differently, a clip that performed it bigger), the
+observations that contradict the rest are dropped after a first fit and the clip fitted again, so each part
+of the body comes from the cameras that agree on it. The clip's record says, per camera, which bones it was
+overruled on (`fit.views[k].dropped_by_bone`), and the log names a camera whose panel or clip disagrees as a
+whole.
+
 **How well it works.** `assetgen capture bench` plays a known animation from the rest pose (as a video
 would), renders it lit at 512 px, tracks it, fits it and compares the result with the truth in 3D: the mean
 distance of every vertex from where it should be, as a share of the asset's size. "Standing still" is the

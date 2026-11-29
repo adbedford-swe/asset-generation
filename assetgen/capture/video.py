@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -45,6 +46,8 @@ class VideoSpec:
     width: int = 640
     height: int = 640
     view_yaw: float = 35.0           # where the start frame's camera stands, degrees round from the front
+    views: tuple[float, ...] = ()    # several cameras (degrees round from the front); overrides view_yaw
+    layout: str = "panels"           # several cameras: "panels" side by side in one video, or separate "clips"
     steps: int | None = None
     cfg_scale: float | None = None
     keep_loaded: bool = False
@@ -53,6 +56,10 @@ class VideoSpec:
     def base_url(self) -> str:
         return (self.url or "http://127.0.0.1:1234").rstrip("/")
 
+    def yaws(self) -> tuple[float, ...]:
+        """The cameras' angles, degrees round from the character's front."""
+        return tuple(self.views) if self.views else (self.view_yaw,)
+
     @classmethod
     def from_env(cls, **overrides) -> "VideoSpec":
         spec = cls(backend=os.environ.get("ASSETGEN_VIDEO_BACKEND", "sdcpp"),
@@ -60,17 +67,32 @@ class VideoSpec:
                    model=os.environ.get("ASSETGEN_VIDEO_MODEL"),
                    command=os.environ.get("ASSETGEN_VIDEO_COMMAND"),
                    view_yaw=float(os.environ.get("ASSETGEN_VIDEO_VIEW_YAW", VideoSpec.view_yaw)),
+                   views=parse_views(os.environ.get("ASSETGEN_VIDEO_VIEWS")),
+                   layout=os.environ.get("ASSETGEN_VIDEO_LAYOUT", VideoSpec.layout),
                    keep_loaded=os.environ.get("ASSETGEN_VIDEO_KEEP_LOADED") == "1")
         return replace(spec, **{k: v for k, v in overrides.items() if v is not None})
 
 
-def video_prompt(motion: str, subject: str | None = None) -> str:
+def parse_views(text: str | None) -> tuple[float, ...]:
+    """"35,-55" as (35.0, -55.0); nothing as ()."""
+    return tuple(float(v) for v in text.split(",") if v.strip()) if text else ()
+
+
+def video_prompt(motion: str, subject: str | None = None, panels: int = 1) -> str:
     """A motion prompt ("An object walks forward.") as a video prompt: the character, whole and in
-    frame, against the start frame's plain background, seen by a camera that does not move."""
+    frame, against the start frame's plain background, seen by a camera that does not move. With several
+    ``panels``, the start frame shows the character from that many angles side by side, and the prompt asks
+    for one performance seen by all of them at once."""
     text = motion.strip()
     who = (subject or "the character").strip().rstrip(".")
     if text.lower().startswith("an object"):
         text = who[0].upper() + who[1:] + text[len("an object"):]
+    if panels > 1:
+        bare = re.sub(r"^(the|an?)\s+", "", who, flags=re.IGNORECASE)
+        return (f"A split screen of {panels} side-by-side views of the same {bare}, each from "
+                f"a different angle, showing one performance at the same moment in every view. {text} Every "
+                "view's camera is static, and the views move in perfect sync. The whole body stays in frame "
+                "in each view, against a plain white background, with even, soft lighting.")
     return (f"{text} The camera is static. The whole body stays in frame against a plain white background, "
             "with even, soft lighting.")
 
