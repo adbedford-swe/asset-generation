@@ -47,8 +47,9 @@ def played_from_rest(rig: RigModel, g: AnimatedGLB, anim: int, fps: float = 24.0
     _, ends = from_animation(rig, g, anim, [0.0, duration])
     # Whole cycles completed carry the hub on; following, the camera takes away the ground covered so far.
     covered = np.floor(elapsed / duration) - (elapsed / duration if follow else 0.0)
-    tr = tr + torch.as_tensor(covered, dtype=tr.dtype)[:, None] * (ends[1] - ends[0])[None]
-    ease = torch.as_tensor(0.5 - 0.5 * np.cos(np.linspace(0, math.pi, n_blend + 1)[:-1]), dtype=rot.dtype)
+    tr = tr + torch.as_tensor(covered, dtype=tr.dtype, device=tr.device)[:, None] * (ends[1] - ends[0])[None]
+    ease = torch.as_tensor(0.5 - 0.5 * np.cos(np.linspace(0, math.pi, n_blend + 1)[:-1]), dtype=rot.dtype,
+                           device=rot.device)
     head_r, head_t = ease[:, None, None] * rot[:1], ease[:, None] * tr[:1]
     parts_r, parts_t = [head_r, rot], [head_t, tr]
     if end_at_rest:
@@ -259,7 +260,7 @@ def run(glb: Path, anim: str, out: Path, tracker: str = "exact", fps: float = 24
     # means the objective itself prefers the fit, so better terms, not more iterations, are needed.
     objective = Objective(rig, views, opts)
     with torch.no_grad():
-        still = torch.zeros(len(truth[0]), 2, dtype=truth[1].dtype)
+        still = torch.zeros(len(truth[0]), 2, dtype=truth[1].dtype, device=truth[1].device)
         at_truth = {k: float(v) for k, v in objective.terms(*truth, still, np.arange(len(truth[0]))).items()}
     with torch.no_grad():
         rest = rig.pose_points(rig.vertex_basis(), *rig.zeros(1))[0].cpu().numpy()
