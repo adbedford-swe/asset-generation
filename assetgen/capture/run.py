@@ -37,7 +37,7 @@ from .fit import FitOptions, View, fit_views
 from .rig import RigModel
 from .align import align_views
 from .silhouette import Silhouette, masks
-from .video import DEFAULT_RECIPE, FPS, VideoSpec, generate, parse_views, read_audio, read_frames, video_prompt, write_audio
+from .video import DEFAULT_RECIPE, DEFAULT_VIEWS, FPS, VideoSpec, generate, parse_views, read_audio, read_frames, video_prompt, write_audio
 
 # Mean RGB difference over the character between a video's first frame and the start frame. Videos made from
 # the start frame by MiniMax-H3's first/last-frame mode measured 0.04 to 0.05 (compression); one from its
@@ -79,8 +79,14 @@ def prepare(asset: Path, folder: Path, spec: VideoSpec, points: int = 1500, devi
     return g, rig, cam, seeds
 
 
+DIVIDER = 2           # pixels either side of a panel boundary drawn as a split-screen divider
+DIVIDER_GREY = 200
+
+
 def panels_start(folder: Path, view_folders: list[Path], yaws) -> Path:
-    """The cameras' start frames side by side: the start frame of a split-screen video."""
+    """The cameras' start frames side by side, with a thin grey divider between them, so the video model
+    reads them as a split screen of one character rather than several characters: the start frame of a
+    split-screen video."""
     from PIL import Image
 
     images = [Image.open(f / "start.png").convert("RGB") for f in view_folders]
@@ -89,6 +95,11 @@ def panels_start(folder: Path, view_folders: list[Path], yaws) -> Path:
     for image in images:
         sheet.paste(image, (x, 0))
         x += image.width
+    pixels = np.array(sheet)
+    for k in range(1, len(images)):
+        edge = k * images[0].width
+        pixels[:, edge - DIVIDER:edge + DIVIDER] = DIVIDER_GREY
+    sheet = Image.fromarray(pixels)
     path = Path(folder) / f"start_{'_'.join(f'{y:g}' for y in yaws)}.png"
     sheet.save(path)
     return path
@@ -136,7 +147,11 @@ def capture(asset: Path, prompt: str, folder: Path, spec: VideoSpec, subject: st
             videos = [generate(video_prompt(text, subject, len(yaws)), start, start, seconds,
                                replace(spec, width=w * len(yaws)), seed, folder / f"{name}.webm", log)]
         frames, fps = read_frames(videos[0], w * len(yaws), h)
-        view_frames = [frames[:, :, k * w:(k + 1) * w] for k in range(len(yaws))]
+        view_frames = [frames[:, :, k * w:(k + 1) * w].copy() for k in range(len(yaws))]
+        if len(yaws) > 1:
+            for panel in view_frames:  # the divider is not the character: give it back to the background
+                panel[:, :, :DIVIDER + 2] = panel[:, :, DIVIDER + 2:DIVIDER + 6].mean(axis=2, keepdims=True)
+                panel[:, :, -DIVIDER - 2:] = panel[:, :, -DIVIDER - 6:-DIVIDER - 2].mean(axis=2, keepdims=True)
     else:
         if not videos:
             for k, (_, _, where) in enumerate(cams):
@@ -249,8 +264,8 @@ def main(argv=None) -> None:
     s.add_argument("--asset", required=True, help="the rigged asset (2_rig/rigged.glb, or 3_motion/asset/<name>.glb)")
     s.add_argument("--out", required=True)
     s.add_argument("--size", default="640x640")
-    s.add_argument("--view_yaw", type=float, default=VideoSpec.view_yaw,
-                   help="where the camera stands, degrees round from the character's front (90: side on)")
+    s.add_argument("--view_yaw", type=float, default=None,
+                   help="one camera, this many degrees round from the character's front (90: side on)")
     s.add_argument("--views", default=None, help="several cameras, degrees round from the character's front, e.g. 35,-55: every camera's tracks pull on one skeleton, so limbs swung towards one camera are seen side on by another")
     c = sub.add_parser("clip", help="generate (or take) a video and fit it onto the rig")
     c.add_argument("--asset", required=True)
@@ -267,7 +282,8 @@ def main(argv=None) -> None:
     c.add_argument("--video_steps", type=int, default=None)
     c.add_argument("--size", default="640x640")
     c.add_argument("--view_yaw", type=float, default=None,
-                   help=f"where the camera stands, degrees round from the front (default {VideoSpec.view_yaw:g})")
+                   help="one camera, this many degrees round from the character's front (default: two cameras at "
+                        f"{', '.join(f'{v:g}' for v in DEFAULT_VIEWS)}; see --views)")
     c.add_argument("--views", default=None, help="several cameras, degrees round from the character's front, e.g. 35,-55: every camera's tracks pull on one skeleton, so limbs swung towards one camera are seen side on by another")
     c.add_argument("--layout", choices=["panels", "clips"], default=None, help="several cameras: panels side by side in one video (one performance), or separate clips")
     c.add_argument("--seed", type=int, default=42)
@@ -277,7 +293,7 @@ def main(argv=None) -> None:
     a = ap.parse_args(argv)
     w, h = (int(v) for v in a.size.lower().split("x"))
     if a.cmd == "start":
-        spec = VideoSpec(width=w, height=h, view_yaw=a.view_yaw, views=parse_views(a.views))
+        spec = VideoSpec.from_env(width=w, height=h, view_yaw=a.view_yaw, views=parse_views(a.views) or None)
         _, _, cams = prepare_views(Path(a.asset), Path(a.out), spec)
         if len(cams) == 1:
             start = cams[0][2] / "start.png"

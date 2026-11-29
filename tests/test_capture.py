@@ -479,7 +479,9 @@ def test_capture_from_side_by_side_panels(creature_glb, tmp_path, monkeypatch):
     assert (tmp_path / "clip" / "views" / "0" / "start.png").exists()
     truth = reach(rig, 48)
     panels = [bench.render_video(rig, *truth, cam, g.uvs, g.texture, light=False) for cam, _, _ in cams]
-    iio.imwrite(tmp_path / "split.mp4", np.concatenate(panels, axis=2), fps=24)
+    split = np.concatenate(panels, axis=2)
+    split[:, :, 160 - capture_run.DIVIDER:160 + capture_run.DIVIDER] = capture_run.DIVIDER_GREY
+    iio.imwrite(tmp_path / "split.mp4", split, fps=24)
     exact = {id(seeds): track.exact(rig, *truth, seeds, cam) for cam, seeds, _ in cams}
 
     def tracker(frames, seeds, **_):  # the seeds are rebuilt by capture; match them by their pixels

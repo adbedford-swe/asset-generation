@@ -222,12 +222,13 @@ damage go.
 
 **Several cameras.** One camera cannot see depth. An arm reaching towards it barely moves in its picture,
 and with the hand hiding the forearm it can look attached at the shoulder; the legs survive because a foot on
-the ground pins its depth, but nothing pins an arm. A second camera at a different angle sees that reach
-across its picture. With `--video-views 0,90` (degrees round from the character's front), every camera gets
-a start frame of its own and every camera's tracks pull on one skeleton:
+the ground pins its depth, but nothing pins an arm. A camera at another angle sees that reach across its
+picture, so by default every video is made from two cameras, 45 degrees either side of the character's front
+(`--video-views 45,-45`; `--video-views 35` for one). Each camera gets a start frame of its own (under
+`views/<angle>/`) and every camera's tracks pull on one skeleton:
 
-- `--video-layout panels` (the default for several cameras): the start frames side by side make one start
-  frame, and H3 makes one split-screen video of them (`start_0_90.png`, 1280x640 for two 640 px views). One
+- `--video-layout panels` (the default): the start frames side by side, with a thin divider, make one start
+  frame (`start_45_-45.png`, 1280x640 for two 640 px views), and H3 makes one split-screen video of it. One
   generation, so one performance seen from both angles at once. Each panel is tracked on its own.
 - `--video-layout clips`: a separate video per camera. Separate generations are separate performances, so
   each clip is first fitted on its own and lined up with the first by dynamic time warping on how high
@@ -239,6 +240,23 @@ observations that contradict the rest are dropped after a first fit and the clip
 of the body comes from the cameras that agree on it. The clip's record says, per camera, which bones it was
 overruled on (`fit.views[k].dropped_by_bone`), and the log names a camera whose panel or clip disagrees as a
 whole.
+
+Where the cameras stand matters as much as how many there are: each limb needs a camera that sees it. A
+camera side on to the character sees nothing of the far arm. On a known motion of the apeman's own rig, both
+arms reaching forward and up with the elbows bending, rendered and tracked with CoTracker3 (`assetgen capture
+bench --yaw 45,-45`; vertex error as a share of its size, against 4.8% for standing still):
+
+| Cameras (degrees from the front) | Whole body | Worst bone |
+|---|---|---|
+| 35 (the old single camera) | 1.42% | right hand 8.1% |
+| 0 | 0.64% | left hand 2.3% |
+| 0 and 90 (front and side: the side camera sees nothing of the right arm) | 0.46% | right forearm 1.7% |
+| 35 and -55 | 0.37% | left forearm 2.0% |
+| **45 and -45** | **0.36%** | left forearm 1.5% |
+
+With exact tracks, depth error falls the same way on CesiumMan's walk: 0.38% of his size with one camera,
+0.05% with two, 0.01% with three. With CoTracker, what is left after two cameras is mostly the tracker's own
+error, about 0.3% across every picture whatever the number of cameras.
 
 **How well it works.** `assetgen capture bench` plays a known animation from the rest pose (as a video
 would), renders it lit at 512 px, tracks it, fits it and compares the result with the truth in 3D: the mean

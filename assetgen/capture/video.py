@@ -28,6 +28,10 @@ import numpy as np
 
 BACKENDS = ("sdcpp", "command", "file")
 DEFAULT_RECIPE = "minimax-h3-fl2va"
+# Two cameras either side of the front: each sees the front of the body and both arms, and a reach towards
+# or away from either crosses the other's picture. On the benchmark's arm reach, with CoTracker, these took
+# the worst bone from 8.1% of the character's size (one camera at 35 degrees) to 1.5%.
+DEFAULT_VIEWS = (45.0, -45.0)
 FPS = 24
 
 
@@ -67,10 +71,13 @@ class VideoSpec:
                    model=os.environ.get("ASSETGEN_VIDEO_MODEL"),
                    command=os.environ.get("ASSETGEN_VIDEO_COMMAND"),
                    view_yaw=float(os.environ.get("ASSETGEN_VIDEO_VIEW_YAW", VideoSpec.view_yaw)),
-                   views=parse_views(os.environ.get("ASSETGEN_VIDEO_VIEWS")),
+                   views=parse_views(os.environ.get("ASSETGEN_VIDEO_VIEWS", ",".join(f"{v:g}" for v in DEFAULT_VIEWS))),
                    layout=os.environ.get("ASSETGEN_VIDEO_LAYOUT", VideoSpec.layout),
                    keep_loaded=os.environ.get("ASSETGEN_VIDEO_KEEP_LOADED") == "1")
-        return replace(spec, **{k: v for k, v in overrides.items() if v is not None})
+        given = {k: v for k, v in overrides.items() if v is not None}
+        if "view_yaw" in given and "views" not in given and "ASSETGEN_VIDEO_VIEWS" not in os.environ:
+            given["views"] = ()  # one angle asked for: one camera
+        return replace(spec, **given)
 
 
 def parse_views(text: str | None) -> tuple[float, ...]:
