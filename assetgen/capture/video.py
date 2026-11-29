@@ -52,6 +52,7 @@ class VideoSpec:
     view_yaw: float = 35.0           # where the start frame's camera stands, degrees round from the front
     views: tuple[float, ...] = ()    # several cameras (degrees round from the front); overrides view_yaw
     layout: str = "panels"           # several cameras: "panels" side by side in one video, or separate "clips"
+    candidates: int = 1              # videos made per clip, from different seeds; the best-scoring is kept
     steps: int | None = None
     cfg_scale: float | None = None
     keep_loaded: bool = False
@@ -60,8 +61,8 @@ class VideoSpec:
     def base_url(self) -> str:
         return (self.url or "http://127.0.0.1:1234").rstrip("/")
 
-    def yaws(self) -> tuple[float, ...]:
-        """The cameras' angles, degrees round from the character's front."""
+    def yaws(self) -> tuple:
+        """The cameras, as degrees round from the character's front, or (yaw, elevation) pairs."""
         return tuple(self.views) if self.views else (self.view_yaw,)
 
     @classmethod
@@ -71,8 +72,9 @@ class VideoSpec:
                    model=os.environ.get("ASSETGEN_VIDEO_MODEL"),
                    command=os.environ.get("ASSETGEN_VIDEO_COMMAND"),
                    view_yaw=float(os.environ.get("ASSETGEN_VIDEO_VIEW_YAW", VideoSpec.view_yaw)),
-                   views=parse_views(os.environ.get("ASSETGEN_VIDEO_VIEWS", ",".join(f"{v:g}" for v in DEFAULT_VIEWS))),
+                   views=parse_views(os.environ.get("ASSETGEN_VIDEO_VIEWS", ",".join(label(v) for v in DEFAULT_VIEWS))),
                    layout=os.environ.get("ASSETGEN_VIDEO_LAYOUT", VideoSpec.layout),
+                   candidates=int(os.environ.get("ASSETGEN_VIDEO_CANDIDATES", VideoSpec.candidates)),
                    keep_loaded=os.environ.get("ASSETGEN_VIDEO_KEEP_LOADED") == "1")
         given = {k: v for k, v in overrides.items() if v is not None}
         if "view_yaw" in given and "views" not in given and "ASSETGEN_VIDEO_VIEWS" not in os.environ:
@@ -80,9 +82,34 @@ class VideoSpec:
         return replace(spec, **given)
 
 
-def parse_views(text: str | None) -> tuple[float, ...]:
-    """"35,-55" as (35.0, -55.0); nothing as ()."""
-    return tuple(float(v) for v in text.split(",") if v.strip()) if text else ()
+ELEVATION = 10.0     # degrees above the character's middle a camera stands, unless a view says otherwise
+
+
+def parse_views(text: str | None) -> tuple:
+    """"35,-55" as (35.0, -55.0); a view with its own elevation as "yaw@elevation" ("0@70": in front of the
+    character and 70 degrees up), kept as a (yaw, elevation) pair; nothing as ()."""
+    out = []
+    for part in (text or "").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "@" in part:
+            yaw, elevation = part.split("@", 1)
+            out.append((float(yaw), float(elevation)))
+        else:
+            out.append(float(part))
+    return tuple(out)
+
+
+def angles(view) -> tuple[float, float]:
+    """A view's (yaw, elevation) in degrees."""
+    return (float(view[0]), float(view[1])) if isinstance(view, (tuple, list)) else (float(view), ELEVATION)
+
+
+def label(view) -> str:
+    """A view as written: "45", or "0@70" when it has its own elevation."""
+    yaw, elevation = angles(view)
+    return f"{yaw:g}" if not isinstance(view, (tuple, list)) else f"{yaw:g}@{elevation:g}"
 
 
 def video_prompt(motion: str, subject: str | None = None, panels: int = 1) -> str:

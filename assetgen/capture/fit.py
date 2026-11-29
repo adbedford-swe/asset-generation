@@ -242,18 +242,22 @@ def misses(rig, vt: _ViewTerms, rotation, translation) -> np.ndarray:
         return (xy - vt.target).norm(dim=-1).cpu().numpy()
 
 
-def fit_views(rig, views: list[View], opts: FitOptions | None = None, log=print) -> Fit:
+def fit_views(rig, views: list[View], opts: FitOptions | None = None, log=print, start=None) -> Fit:
     """One skeleton's motion fitted to every view's tracks at once.
 
     Fitted coarse to fine in time. Then, with ``opts.reject``, each view's tracks are checked against the fit:
     a skeleton moves rigidly, so a point a tracker lost (it slid onto the background, or onto another limb)
     lands far from its track. Those observations, and tracks that are mostly that, are dropped and the clip
     is fitted again from where it got to. With several views, observations the other views contradict are
-    dropped the same way."""
+    dropped the same way. ``start`` (rotation (T, J, 3), hub translation (T, 3)), a motion predicted by
+    :mod:`assetgen.learn.init` say, is where the fit begins instead of the rest pose."""
     opts = opts or FitOptions()
     objective = Objective(rig, views, opts)
     T = objective.T
     rotation, translation = rig.zeros(T)
+    if start is not None:
+        rotation = start[0].to(rotation)
+        translation = start[1].to(translation)
     travel = torch.zeros(T, 2, dtype=rig.dtype, device=rig.device)
     levels = [2 ** k for k in reversed(range(max(1, opts.stages)))]
     for li, stride in enumerate(levels):

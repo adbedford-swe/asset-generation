@@ -291,6 +291,43 @@ fox: its start frame, a 108-frame video of its UniMate walk made from it with a 
 back to the start frame, and CoTracker on all of it. It kept 91% of the tracked points, cut an 80-frame loop
 with four footsteps and wrote the clip; the fit is 1.6% from the truth, against 2.1% for standing still.
 
+### Dedicated models
+
+Motion from video strings together several big general models. Four narrower ones, trained on what the
+pipeline itself can render or measure, take over parts of it (`assetgen learn ...`):
+
+- **Surface correspondence** (`learn corr-train`, then `--tracker corr --corr_model corr.pt` on capture): for
+  every pixel of a frame, which point of the character it shows, read against the start frame. It replaces
+  CoTracker, whose tracks drift and lose points behind a hand; each frame is read on its own, so nothing drifts.
+  Trained on renders with exact labels (`assetgen.learn.data`): the characters in a folder, in their own and
+  procedural motion, recoloured or procedurally textured, stretched, lit and seen from random angles.
+- **Motion initialiser** (`learn init-train`, then `--init_model init.pt`): predicts the motion from the tracks,
+  per joint, for any rig, so the fitter starts near the answer instead of at the rest pose.
+- **Clip scorer** (`learn score`, `learn rate`, `learn score-train`): scores a captured clip from what capture
+  measured (track misses, cameras that disagree, a loop's seam, joints too fast or snapping, sinking, foot skate,
+  and how well the fitted outline matches the video's), says why, and learns from clips you rate. Every clip's
+  record holds its score; `--candidates N` makes N videos from different seeds and keeps the best clip.
+- **Text to motion, distilled from the video model** (`learn harvest`): captures characters x motion prompts,
+  keeps the clips that score well, and lays them out for UniMate's own pipeline: one `.glb` per character with
+  its clips, `motion_captions.json`, a fine-tune config made from the released model's, and `finetune.sh`, which
+  runs UniMate's export, feature extraction and training (resumed from the released checkpoint) through
+  assetgen's shim. `uv sync --extra train` adds the TensorBoard its trainer needs.
+
+```bash
+uv run assetgen learn corr-train --characters chars/ --out models/corr.pt --steps 20000
+uv run assetgen learn init-train --characters chars/ --out models/init.pt --steps 20000
+uv run assetgen learn harvest --characters outputs/ --prompts motions.txt --out harvest --candidates 2
+bash harvest/finetune.sh
+```
+
+State: all four run end to end in tests. On this laptop's 4 GB GPU, a smoke run of the correspondence model
+took its coordinate error from 0.45 to 0.24 in 1,700 steps and its character mask to 99% before the laptop ran
+out of memory; the initialiser learned the hub's movement (0.27 of the size to 0.01) in 1,500 steps. Neither
+has been trained to the point of being measured against CoTracker or the fitter alone on the benchmark. UniMate's
+exporter and feature extraction ran on harvested clips here, and its trainer loaded the released checkpoint and
+resumed at its step 150,000 once the shim built the model at the released run's sizes; the first training step
+then ran out of memory on the laptop, so no fine-tuning step has run yet.
+
 ## Props and dioramas
 
 Not everything in a game moves. `--kind prop` makes one static object and `--kind diorama` a whole set piece (a ruined

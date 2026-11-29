@@ -59,6 +59,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+# Fine-tuning UniMate on harvested clips (assetgen learn harvest; finetune.sh): its trainer logs to TensorBoard.
+train = ["tensorboard>=2.17"]
 
 [project.scripts]
 assetgen = "assetgen.cli:main"

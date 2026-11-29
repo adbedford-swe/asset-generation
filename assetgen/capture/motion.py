@@ -202,3 +202,34 @@ def footsteps(found: list[dict]) -> list[dict]:
     ground as the clip starts has taken no step (feet planted through an idle, say); in a loop, a contact that
     runs across the seam begins at its later stretch, which has its own event."""
     return [{"time": c["start"], "type": "contact", "joint": c["joint"]} for c in found if c["start"] > 0]
+
+
+def stats(rig, m: Motion, fps: float, band: float = 0.015) -> dict:
+    """Physical plausibility of a motion, for :mod:`assetgen.learn.score`:
+
+    - ``joint_speed_p99``: the 99th percentile of joint rotation speed, degrees a second;
+    - ``jerk_p99``: the 99th percentile of the change in joint rotation acceleration, degrees a second cubed,
+      over 1000 (a fit that snaps a limb between poses scores high);
+    - ``sinks``: how far the surface goes below the start frame's floor at worst, as a share of the size;
+    - ``skate``: how fast points resting on the ground slide along it, median, sizes a second (after travel);
+    - ``still``: the share of frames in which nothing moves faster than 0.05 sizes a second (a clip that
+      gets stuck)."""
+    rot = m.rotation.detach().cpu().double().numpy()
+    deg = np.degrees(rot)
+    speed = np.linalg.norm(np.diff(deg, axis=0), axis=-1) * fps if len(deg) > 1 else np.zeros((1, 1))
+    jerk = np.linalg.norm(np.diff(deg, n=3, axis=0), axis=-1) * fps ** 3 / 1000 if len(deg) > 3 else np.zeros((1, 1))
+    B = rig.vertex_basis()
+    P = posed_world(rig, m, B)
+    floor = float(P[0, :, 1].min())
+    height = P[..., 1] - floor
+    v = np.zeros(height.shape)
+    v[1:] = np.linalg.norm(np.diff(P[..., [0, 2]], axis=0), axis=-1) * fps
+    resting = height[1:] < band * rig.size
+    skate = float(np.median(v[1:][resting]) / rig.size) if resting.any() else 0.0
+    surface_speed = np.zeros(len(P))
+    surface_speed[1:] = (np.linalg.norm(np.diff(P, axis=0), axis=-1) * fps / rig.size).max(1)
+    return {"joint_speed_p99": round(float(np.percentile(speed, 99)), 2),
+            "jerk_p99": round(float(np.percentile(jerk, 99)), 3),
+            "sinks": round(float(max(0.0, -height.min()) / rig.size), 4),
+            "skate": round(skate, 4),
+            "still": round(float((surface_speed[1:] < 0.05).mean()) if len(P) > 1 else 1.0, 3)}

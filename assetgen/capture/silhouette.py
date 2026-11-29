@@ -70,3 +70,21 @@ class Silhouette:
         out.size, out.outside = self.size, self.outside[index]
         out.points, out.valid = self.points[index], self.valid[index]
         return out
+
+
+def overlap(rig, rotation, translation, cam, mask: np.ndarray, every: int = 2) -> dict:
+    """How well the fitted motion's outline matches the video's, frame by frame: intersection over union
+    of the rendered mesh and ``mask`` (T, H, W), every ``every`` frames. A limb the fit left behind (an
+    arm that stays down while the video waves it) shows as overlap falling while the motion goes on."""
+    from ..preview import render_mesh
+
+    with torch.no_grad():
+        verts = rig.pose_points(rig.vertex_basis(), rotation, translation).cpu().numpy()
+    ious = []
+    for t in range(0, min(len(verts), len(mask)), every):
+        drawn = render_mesh(verts[t], rig.faces, cam, shade=False)[1].numpy() > 0.5
+        union = (drawn | mask[t]).sum()
+        ious.append(float((drawn & mask[t]).sum() / union) if union else 1.0)
+    ious = np.array(ious)
+    return {"mean": round(float(ious.mean()), 4), "min": round(float(ious.min()), 4),
+            "p10": round(float(np.percentile(ious, 10)), 4)}
