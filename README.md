@@ -253,6 +253,7 @@ bench --yaw 45,-45`; vertex error as a share of its size, against 4.8% for stand
 | 0 and 90 (front and side: the side camera sees nothing of the right arm) | 0.46% | right forearm 1.7% |
 | 35 and -55 | 0.37% | left forearm 2.0% |
 | **45 and -45** | **0.36%** | left forearm 1.5% |
+| 45 and -45, separate clips (the second retimed, 0.4 to 1.5 times as fast in places, and its joints' swings up to 15% bigger or smaller) | 0.38% | right hand 1.5% |
 
 With exact tracks, depth error falls the same way on CesiumMan's walk: 0.38% of his size with one camera,
 0.05% with two, 0.01% with three. With CoTracker, what is left after two cameras is mostly the tracker's own
